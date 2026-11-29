@@ -1179,6 +1179,16 @@ def nup_grid(n, aw, ah, asp):
     return (best[1], best[2]) if best else (n, 1)
 
 
+def nup_cell_asp(e, lay, aw, ah):
+    """width / height of what one page shows in an N-up cell: the page itself, or the whole sheet when the page has a
+    Transform layout (or is an added blank page)."""
+    f, p = e[0], e[1]
+    vk = e[2] if len(e) > 2 else None
+    if vk or (lay and (vk or f"{f['id']}:{p}") in lay):
+        return aw / float(ah)
+    return nup_asp(f, p)
+
+
 def nup_asp(f, idx):
     """width / height of a page (used to choose the grid)."""
     try:
@@ -1191,42 +1201,68 @@ def nup_asp(f, idx):
 
 
 def parse_group(s):
-    """'fileid:page,fileid:page' -> [(file, page index)], bad entries dropped."""
+    """'fileid:page,fileid:page' -> [(file, page index)], bad entries dropped.
+    A page changed in Transform is written 'fileid:page~addedKey~serial' -> (file, page, addedKey or None, serial)."""
     out = []
     for t in str(s or "").split(",")[:max(NUP_CHOICES)]:
-        fid, _, p = t.rpartition(":")
+        base, *rest = t.split("~")
+        fid, _, p = base.rpartition(":")
         f = FILES.get(fid)
         try:
             p = int(p)
         except Exception:
             continue
         if f and 0 <= p < f["pages"]:
-            out.append((f, p))
+            if rest:
+                try:
+                    nn = int(rest[1]) if len(rest) > 1 and rest[1] else None
+                except Exception:
+                    nn = None
+                out.append((f, p, (rest[0] or None), nn))
+            else:
+                out.append((f, p))
     return out
 
 
-def nup_sheet(group, W, H, mono, ppmm, nargs, grid):
+def nup_sheet(group, W, H, mono, ppmm, nargs, grid, lay=None):
     """One printed sheet with several pages on it (W x H pixels, ppmm pixels per mm).
     Every page is fitted whole into its own cell (nothing cut off, turned 90 degrees when that is bigger).
-    The page number is drawn on each page itself, smaller in the same ratio as the page."""
+    The page number is drawn on each page itself, smaller in the same ratio as the page.
+    lay = Transform layout {page key: items}: a page changed there (or an added blank page) is drawn as its whole sheet,
+    exactly as Transform made it, and that sheet is fitted into the cell."""
+    lay = lay or {}
     cols, rows = grid
     white = 255 if mono else (255, 255, 255)
     canvas = Image.new("L" if mono else "RGB", (W, H), white)
     gap = max(0, round(NUP_GAP * ppmm))
     cw, ch = max(1, (W - gap * (cols - 1)) // cols), max(1, (H - gap * (rows - 1)) // rows)
     k = min(1.0, math.sqrt((cw * ch) / float(W * H)))   # how much smaller than a whole sheet
-    for i, (f, p) in enumerate(group[:cols * rows]):
+    for i, e in enumerate(group[:cols * rows]):
+        f, p = e[0], e[1]
+        vk = e[2] if len(e) > 2 else None
+        nn = e[3] if len(e) > 3 else None
+        lk = vk or f"{f['id']}:{p}"
+        moved = bool(vk) or lk in lay
         r, c = divmod(i, cols)
-        asp = nup_asp(f, p)
+        asp = (W / float(H)) if moved else nup_asp(f, p)
         _, turn = _nup_fit(cw, ch, asp)
         tw, th = (ch, cw) if turn else (cw, ch)       # the cell, in the page's own direction
         s = min(tw / asp, th)                         # page height in pixels when it fills the cell
         pw, ph = max(1, round(s * asp)), max(1, round(s))
-        num = numspec(nargs, f["id"], p)
+        na = {key: nargs[key] for key in nargs.keys()}
+        if nn:
+            na["nn"] = nn
+        num = numspec(na, f["id"], p)
         if num:
             num = {**num, "size": num["size"] * k, "margin": num["margin"] * k}
         # the tile is exactly the page (no white border), so the page number sits at the page's own edge
-        tile = sheet(f, p, pw, ph, mono, "fit", ppmm, 100.0, num, rotate=False)
+        if moved:
+            full = compose_items(W, H, mono, ppmm, clean_items(lay.get(lk, []), (f, p)))
+            tile = full if full.size == (pw, ph) else full.resize((pw, ph), Image.LANCZOS)
+            if num:
+                stamp(tile, num, ppmm)
+        else:
+            tile = sheet(f, p, pw, ph, mono, "fit", ppmm, 100.0, num, rotate=False)
         if turn:
             tile = tile.rotate(90, expand=True)   # the page number turns together with the page
         canvas.paste(tile, (c * (cw + gap) + (cw - tile.width) // 2, r * (ch + gap) + (ch - tile.height) // 2))
@@ -1613,6 +1649,23 @@ def area():
     return jsonify(get_area(request.args))
 
 
+LAYS = collections.OrderedDict()      # token -> Transform layout, for the N-up preview (GET addresses are too short for a layout)
+
+
+@app.post("/api/laytoken")
+def lay_token():
+    d = request.get_json(silent=True) or {}
+    lay = d.get("layout")
+    if not isinstance(lay, dict):
+        return jsonify(token="")
+    tok = hashlib.sha1(json.dumps(lay, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+    LAYS[tok] = lay
+    LAYS.move_to_end(tok)
+    while len(LAYS) > 24:
+        LAYS.popitem(last=False)
+    return jsonify(token=tok)
+
+
 @app.get("/api/pageinfo")
 def pageinfo():
     """Natural size of a page in mm (used by the Transform tool)."""
@@ -1674,8 +1727,9 @@ def preview():
     group = parse_group(request.args.get("pg")) if nup > 1 else []
     if group:   # several pages on this sheet: the grid is chosen from the first page of the whole job
         first = parse_group(request.args.get("g0")) or group
-        grid = nup_grid(nup, a["aw"], a["ah"], nup_asp(*first[0]))
-        page = nup_sheet(group, AW, AH, mono, s, request.args, grid).convert("RGB")
+        lay_raw = LAYS.get(request.args.get("ly") or "") or {}
+        grid = nup_grid(nup, a["aw"], a["ah"], nup_cell_asp(first[0], lay_raw, a["aw"], a["ah"]))
+        page = nup_sheet(group, AW, AH, mono, s, request.args, grid, lay_raw).convert("RGB")
     elif request.args.get("blank") == "1":   # Transform tool: empty sheet, the pictures are drawn by the page
         page = Image.new("RGB", (AW, AH), (255, 255, 255))
         if num:
@@ -1844,15 +1898,15 @@ def do_print():
     orient = "landscape" if d.get("orient") == "landscape" else "portrait"
     nup = get_nup(d.get("nup"))
     sheets, pcopies = None, copies
+    lay = d.get("layout") if isinstance(d.get("layout"), dict) else {}   # only sent when Transform changes are in use
     if nup > 1:   # N pages on one sheet; copies of a short job fill the sheet (see nup_plan)
-        sheets, pcopies = nup_plan([(f, p) for f, p, _ in pages], nup, copies)
+        sheets, pcopies = nup_plan([(f, p, vk, (i + 1) if lay else None) for i, (f, p, vk) in enumerate(pages)], nup, copies)
     jid = new_job({"state": "run", "done": 0, "total": (len(sheets) if sheets else len(pages)) * pcopies})
     color = d.get("color") == "color"
     profile = find_profile(d.get("printer", ""), d.get("profile"))  # None = normal way
     mode = d.get("scale") if d.get("scale") in SCALES else "fit"
     pct = get_pct(d.get("pct"))
     turn = get_turn(d.get("turn"))
-    lay = d.get("layout") if isinstance(d.get("layout"), dict) and not sheets else {}   # only sent when Transform is on
     nargs = job_numargs(d)
 
     page_items = job_items(pages, lay)
@@ -1864,8 +1918,8 @@ def do_print():
                              "duplex": d.get("duplex", "off"), "orient": orient}, fresh=True)
             area_mm = area["aw"]
             if sheets:
-                grid = nup_grid(nup, area["aw"], area["ah"], nup_asp(*sheets[0][0]))
-                provider = lambda i, W, H, m: nup_sheet(sheets[i], W, H, m, W / area_mm, nargs, grid)
+                grid = nup_grid(nup, area["aw"], area["ah"], nup_cell_asp(sheets[0][0], lay, area["aw"], area["ah"]))
+                provider = lambda i, W, H, m: nup_sheet(sheets[i], W, H, m, W / area_mm, nargs, grid, lay)
             else:
                 provider = lambda i, W, H, m: sheet(pages[i][0], pages[i][1], W, H, m, mode, W / area_mm, pct,
                                                     numspec({**nargs, "nn": i + 1} if lay else nargs, pages[i][0]["id"], pages[i][1]),
@@ -2035,9 +2089,7 @@ def save_pdf():
               "duplex": "off", "orient": orient, "w": d.get("w", 210), "h": d.get("h", 297)}
     base = safe_pdf_name(d.get("name"))
     nup = get_nup(d.get("nup"))
-    sheets = nup_groups([(f, p) for f, p, _ in pages], nup) if nup > 1 else None   # N pages on one sheet
-    if sheets:
-        lay = {}
+    sheets = nup_groups([(f, p, vk, (i + 1) if lay else None) for i, (f, p, vk) in enumerate(pages)], nup) if nup > 1 else None   # N pages on one sheet
     jid = new_job({"state": "run", "done": 0, "total": len(sheets) if sheets else len(pages)})
 
     page_items = job_items(pages, lay)
@@ -2055,10 +2107,10 @@ def save_pdf():
             with LOCK:
                 doc = fitz.open()
             try:
-                grid = nup_grid(nup, a["aw"], a["ah"], nup_asp(*sheets[0][0])) if sheets else None
+                grid = nup_grid(nup, a["aw"], a["ah"], nup_cell_asp(sheets[0][0], lay, a["aw"], a["ah"])) if sheets else None
                 for i in range(len(sheets) if sheets else len(pages)):
                     if sheets:
-                        pg = nup_sheet(sheets[i], AW, AH, not color, sc, nargs, grid)
+                        pg = nup_sheet(sheets[i], AW, AH, not color, sc, nargs, grid, lay)
                     else:
                         f, p, vk = pages[i]
                         num = numspec({**nargs, "nn": i + 1} if lay else nargs, f["id"], p)
