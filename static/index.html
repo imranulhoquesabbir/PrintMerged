@@ -544,7 +544,7 @@ button,select,input{transition:background-color .15s,border-color .15s,box-shado
         <div><b>Drag</b><span>move (all selected together)</span></div>
         <div><b>Alt + drag</b><span>copy (all selected together)</span></div>
         <div><b>Shift + drag</b><span>move / copy dead straight (sideways, up / down, diagonal). Stays on its page, unless you drag it onto another page</span></div>
-        <div><b>Corner handles</b><span>resize · Shift = free shape</span></div>
+        <div><b>Corner handles</b><span>resize · Shift = keep the ratio</span></div>
         <div><b>F / Fit button</b><span>fit the selected picture(s) inside the printable area (brings back one that went outside)</span></div>
         <div><b>C / crop button</b><span>perspective crop of the selected picture (pull 4 corners, lossless)</span></div>
         <div><b>R / Shift + R</b><span>rotate 90° clockwise / back</span></div>
@@ -1762,7 +1762,7 @@ function tfDrag(e,box,idx,mode,hd,onClick,isCopy){
       const t=o.rot*Math.PI/180,cs=Math.cos(t),sn=Math.sin(t);
       const lx=dx*cs+dy*sn,ly=-dx*sn+dy*cs;          // pointer movement in the picture's own axes
       let w=o.w+hd[0]*lx,h=o.h+hd[1]*ly;
-      if(hd[0]&&hd[1]&&!ev.shiftKey){const s=Math.max(2/Math.min(o.w,o.h),w/o.w,h/o.h);w=o.w*s;h=o.h*s}
+      if(hd[0]&&hd[1]&&ev.shiftKey){const s=Math.max(2/Math.min(o.w,o.h),w/o.w,h/o.h);w=o.w*s;h=o.h*s}
       w=Math.max(2,Math.min(1500,w));h=Math.max(2,Math.min(1500,h));
       const ex=hd[0]*(w-o.w)/2,ey=hd[1]*(h-o.h)/2;    // the opposite side stays where it is
       it.w=w;it.h=h;it.cx=o.cx+ex*cs-ey*sn;it.cy=o.cy+ex*sn+ey*cs;
@@ -1782,7 +1782,7 @@ function tfDrag(e,box,idx,mode,hd,onClick,isCopy){
       else tfHud(ev,isCopy?'cp':'',isCopy?'⧉':'✥',isCopy?'Copy':'Move',where);
     }else{
       const it=items[0],o=os[0],pc=Math.round(100*it.w/o.w);
-      tfHud(ev,'rs','⤡','Resize',`${fmt(it.w)} × ${fmt(it.h)} ${un}  ·  ${pc}%`+(ev.shiftKey?'  · free':hd[0]&&hd[1]?'  · locked':''));
+      tfHud(ev,'rs','⤡','Resize',`${fmt(it.w)} × ${fmt(it.h)} ${un}  ·  ${pc}%`+(hd[0]&&hd[1]?(ev.shiftKey?'  · ratio kept':'  · free'):''));
     }
   };
   const mv=ev=>{last=ev;if(!raf)raf=requestAnimationFrame(()=>step(last))};   // one update per screen frame = smooth
