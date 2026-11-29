@@ -1271,15 +1271,12 @@ function nupUI(){
     $('#scnote').textContent=SCN[v]||'';
   }
   $('#nupnote').textContent=NUP.on?nupText():'';
-  $('#btf').title=NUP.on?'Not available while "Many pages on one sheet" is on':'Free layout: move, resize, rotate and copy pictures anywhere on the sheet';
+  $('#btf').title=NUP.on?'To edit in Transform, turn "Many pages on one sheet" off (your Transform changes are still used)':'Free layout: move, resize, rotate and copy pictures anywhere on the sheet';
 }
 function nupChanged(){
-  if(NUP.on){   // Transform (free layout) and many-pages-per-sheet cannot work together
-    if(TF.on&&!TFX.length&&!TFDEL.size&&!Object.values(LAY).some(l=>l&&l.touched)){TF.on=false;TF.sel=null;$('#btf').classList.remove('on');tfSync()}
-    if(tfActive()){
-      NUP.on=false;nupUI();
-      return toast('Transform changes are in use.\nPress Transform → Reset all first, then turn this on.');
-    }
+  if(NUP.on&&TF.on){   // Transform edits one page per sheet: the editing is switched off, the changes stay and are used on the sheets
+    TF.on=false;TF.sel=null;$('#btf').classList.remove('on');tfSync();
+    if(tfActive())toast('Your Transform changes are used on these sheets.\nTo change them, turn \"Many pages on one sheet\" off, then use Transform.');
   }
   nupUI();savePrn();if(STEP===2)pvRefresh();
 }
@@ -1350,7 +1347,7 @@ function pvRender(){
   const list=selPages();
   if(!list.length){stage.innerHTML='';stage.append(el('div',{className:'empty mut',textContent:'No pages selected. Tick the pages to print in the list on the left.'}));return}
   PW=pvNeedPw();
-  if(nupN()>1){pvRenderN(list);pvKeep(keepTop);return}
+  if(nupN()>1){pvRenderN(list).then(()=>pvKeep(keepTop));return}
   if(tfActive()){pvRenderT(list,keepTop);return}
   const q=params()+'&pw='+PW,step=dupOn()?2:1,w=pvSheetW()+'px',n=list.length;
   for(let i=0;i<n;i+=step){
@@ -1401,8 +1398,9 @@ const pvCopies=()=>Math.max(1,Math.min(99,parseInt($('#copies').value)||1));
      4 copies = 2 sheets with 2 each)
    - longer job: every copy is a new set of sheets
    Sheets that look exactly the same are shown ONCE, with a note like "same on 2 sheets". */
-function pvPlan(list,NU,copies){
-  const mk=g=>({g,sig:g.map(p=>p.f+':'+p.p).join(','),from:0,to:0});
+function pvPlan(list,NU,copies,tok){
+  tok=tok||(p=>p.f+':'+p.p);
+  const mk=g=>({g,sig:g.map(tok).join(','),from:0,to:0});
   let sheets=[];
   if(copies>1&&list.length<=NU){
     const per=Math.floor(NU/list.length);let left=copies,c=0;
@@ -1416,10 +1414,28 @@ function pvPlan(list,NU,copies){
     if(last&&last.sig===s.sig){last.same++}else{s.same=1;s.idx=out.reduce((t,x)=>t+x.same,0)+1;out.push(s)}});
   return {out,total:sheets.length,packed:copies>1&&list.length<=NU};
 }
-function pvRenderN(list){
-  const stage=$('#pvstage'),NU=nupN(),copies=pvCopies();
-  const plan=pvPlan(list,NU,copies),sheets=plan.out;
-  const q=params()+'&pw='+PW+'&nup='+NU+`&g0=${list[0].f}:${list[0].p}`;
+/* Transform changes on sheets with several pages: only the pages changed in Transform (and added blank pages) are sent */
+function nupLay(sh){
+  const lay={};
+  for(const p of sh){
+    const L=LAY[kk(p)];
+    if(p.extra||(L&&L.touched))lay[kk(p)]=L?L.items.map(i=>({cx:i.cx,cy:i.cy,w:i.w,h:i.h,rot:i.rot,f:i.f,p:i.p,crop:i.crop||null})):[];
+  }
+  return lay;
+}
+let nGen=0;
+async function pvRenderN(list){
+  const gen=++nGen,stage=$('#pvstage'),NU=nupN(),copies=pvCopies();
+  let tok=null,ly='';
+  if(tfActive()){
+    list=tfSheets(list).map((p,i)=>({...p,nn:i+1}));
+    tok=p=>`${p.f}:${p.p}~${p.extra?p.k:''}~${p.nn}`;
+    try{ly=(await (await api('/api/laytoken',{method:'POST',headers:JH,body:JSON.stringify({layout:nupLay(list)})})).json()).token||''}catch{}
+    if(gen!==nGen||STEP!==2)return;
+    stage.innerHTML='';
+  }
+  const plan=pvPlan(list,NU,copies,tok),sheets=plan.out;
+  const q=params()+'&pw='+PW+'&nup='+NU+`&g0=${tok?tok(list[0]):list[0].f+':'+list[0].p}`+(ly?'&ly='+ly:'');
   const step=dupOn()?2:1,w=pvSheetW()+'px',n=sheets.length;
   for(let i=0;i<n;i+=step){
     const row=el('div',{className:'pvrow'});
@@ -1470,6 +1486,11 @@ function buildJob(s){
     profile:$('#profile').value||'',scale:$('#scale').value,pct:setPct($('#pct').value),turn:turnVal(),
     w:(pp&&pp.w)||210,h:(pp&&pp.h)||297,
     num:NUM,pages:s.map(p=>[p.f,p.p]),title:jobTitle(s),nup:nupN()};
+  if(nupN()>1&&tfActive()){   // Transform changes are used on the sheets with several pages too
+    const sh=tfSheets(s);
+    body.pages=sh.map(p=>p.extra?[p.f,p.p,p.k]:[p.f,p.p]);
+    body.layout=nupLay(sh);
+  }
   if(nupN()===1&&tfActive()){   // free layout from the Transform tool (kept even when the Transform button is switched off)
     const lay={},sh=tfSheets(s);
     body.pages=sh.map(p=>p.extra?[p.f,p.p,p.k]:[p.f,p.p]);
@@ -2011,7 +2032,7 @@ $('#tfReset').onclick=()=>{const b=tfTargetBox(null);if(!b)return;tfSnap();if(TF
 $('#tfResetAll').onclick=()=>{tfSnap();TFX=[];Object.keys(LAY).forEach(k=>delete LAY[k]);TFDEL.forEach(k=>setSel(k,true));TFDEL.clear();updateCount();TF.sel=null;pvRender()};
 $('#tfPage').onclick=tfAddPage;
 $('#btf').onclick=()=>{
-  if(nupN()>1)return toast('Transform is not available while "Many pages on one sheet" is on.\nTurn that off first.');
+  if(nupN()>1)return toast('To edit in Transform, turn "Many pages on one sheet" off first.\nYour Transform changes are still used on the sheets.');
   TF.on=!TF.on;$('#btf').classList.toggle('on',TF.on);
   if(!TF.on){TF.sel=null;if(tfActive())toast('Your Transform changes are kept for printing.\nTurn Transform on and press Reset all to undo them.')}
   tfSync();pvRender();
