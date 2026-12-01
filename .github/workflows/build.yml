@@ -50,7 +50,6 @@ jobs:
           pyinstaller --noconsole --onedir --name PCPrint
           --add-data "static;static"
           --add-binary "bin\cloudflared.exe;bin"
-          --exclude-module tkinter
           --hidden-import pystray._win32
           --hidden-import win32com.client
           --hidden-import pythoncom
