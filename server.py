@@ -1137,6 +1137,22 @@ def get_turn(v):
         return None
 
 
+def jpeg_draft(img, need_long):
+    """A big JPEG (phone photo, 12-50 MP) that is only shown smaller: the decoder itself skips the detail that is not needed
+    (JPEG draft mode), 2-8x faster and far less memory. need_long = pixels the LONG side must still have afterwards.
+    Must be called right after Image.open, before the picture is read. Does nothing for other formats / small pictures."""
+    try:
+        if img.format != "JPEG":
+            return
+        w, h = img.size
+        k = float(need_long) / max(w, h)
+        if k >= 0.5:
+            return
+        img.draft("RGB", (max(1, int(w * k) + 1), max(1, int(h * k) + 1)))
+    except Exception:
+        pass
+
+
 def compose(f, idx, W, H, mono, rotate=True, mode="fit", ppmm=None, pct=100.0, turn=None):
     """Draw one page on a white sheet of W x H pixels.
     mode "fit":    whole page fitted inside the area, nothing cut off
@@ -1174,14 +1190,15 @@ def compose(f, idx, W, H, mono, rotate=True, mode="fit", ppmm=None, pct=100.0, t
             dpi = 300.0
         if dpi < 1:
             dpi = 300.0
-        if mode == "fit" and img.format == "JPEG":   # a big JPEG shown small: the decoder itself skips the extra detail (2x faster)
-            img.draft("RGB", (max(W, H), max(W, H)))
+        if mode == "fit":                            # a big JPEG shown small: the decoder itself skips the extra detail
+            jpeg_draft(img, max(W, H))
         img = flatten(ImageOps.exif_transpose(img))
         iw, ih = img.size
         deg = turn if turn is not None else (270 if (rotate and should_turn(iw, ih, W, H, (ppmm * 25.4 / dpi * (pct / 100.0 if mode == "custom" else 1.0)) if (mode in ("actual", "custom") and ppmm) else None)) else 0)
         fw, fh = (ih, iw) if deg in (90, 270) else (iw, ih)
         s = pick(fw, fh, 25.4 / dpi)
-        img = img.resize((max(1, int(iw * s)), max(1, int(ih * s))), Image.LANCZOS)
+        # reducing_gap: a big picture shown small is first halved quickly (box filter), then resized - much faster, same look
+        img = img.resize((max(1, int(iw * s)), max(1, int(ih * s))), Image.LANCZOS, reducing_gap=(3.0 if mode == "fit" else None))
         if mono:
             img = img.convert("L")
     if deg:
@@ -1384,9 +1401,10 @@ def load_source(f, idx, want_w, mono):
                                 colorspace=fitz.csGRAY if mono else fitz.csRGB, alpha=False)
             return Image.frombytes("L" if mono else "RGB", (pix.width, pix.height), pix.samples)
     img = Image.open(f["path"])
+    jpeg_draft(img, want_w)                  # only when it is going to be reduced a lot (never for crop_source: want_w is huge there)
     img = flatten(ImageOps.exif_transpose(img))
     if img.width > want_w:
-        img = img.resize((max(1, int(want_w)), max(1, int(img.height * want_w / img.width))), Image.LANCZOS)
+        img = img.resize((max(1, int(want_w)), max(1, int(img.height * want_w / img.width))), Image.LANCZOS, reducing_gap=3.0)
     return img.convert("L") if mono else img
 
 
@@ -1602,6 +1620,7 @@ def send_img(img, hq=False):
 
 DRV_LOCK = threading.Lock()   # printer driver calls one at a time (many at once can freeze a driver)
 AREA_CACHE = {}               # (printer, paper, colour, duplex, orient) -> (time, area from the driver)
+AREA_BUSY = set()            # keys that are being asked again in the background
 AREA_TTL = 20.0               # seconds; the preview asks for the same area again for every page
 
 
@@ -1620,6 +1639,17 @@ def get_area(q, fresh=False):
     key = (q.get("printer", ""), q.get("paper"), q.get("color") == "color", q.get("duplex", "off"), orient)
     hit = AREA_CACHE.get(key)
     if hit and not fresh and time.time() - hit[0] < AREA_TTL:
+        return dict(hit[1])
+    if hit and not fresh:                       # an old answer exists: use it NOW, ask the driver again in the background
+        if key not in AREA_BUSY:
+            AREA_BUSY.add(key)
+
+            def again():
+                try:
+                    get_area(q, fresh=True)
+                finally:
+                    AREA_BUSY.discard(key)
+            threading.Thread(target=again, daemon=True).start()
         return dict(hit[1])
     if not DRV_LOCK.acquire(timeout=60 if fresh else 8):
         return dict(hit[1]) if hit else a       # driver is busy / stuck: use the last good answer
