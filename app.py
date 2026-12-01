@@ -19,6 +19,8 @@ UIP = {"p": None}              # the window is a SEPARATE process (see ui_main).
 UILOCK = threading.Lock()      # (tray + phone server) and starts a new window on demand.
 UI_TOKEN = os.urandom(8).hex()
 UI_TITLE = "PC Print"
+QR_TITLE = "PC Print - Phone QR"
+QRP = {"p": None}              # the small QR window (also its own process, opened from the tray icon)
 TRAY_HINT = {"shown": False}
 
 
@@ -35,7 +37,7 @@ def tray_image():
     return img
 
 
-def native_front(pid):
+def native_front(pid, title=None):
     """Windows does not let a program that runs in the background take the front: the window only blinks in the task bar.
     The tap on ALT lifts that rule for this moment (same trick as printing.py).
     `pid` = the window process (the window lives in its own process, see ui_main).
@@ -51,7 +53,7 @@ def native_front(pid):
         u.ShowWindowAsync.argtypes = [wintypes.HWND, ctypes.c_int]
         u.SetForegroundWindow.argtypes = [wintypes.HWND]
         u.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-        hwnd = u.FindWindowW(None, UI_TITLE)
+        hwnd = u.FindWindowW(None, title or UI_TITLE)
         if not hwnd:
             return False
         p = wintypes.DWORD()
@@ -107,7 +109,44 @@ def front():
         pass
 
 
+def spawn_qr():
+    """Small window with only the phone QR (own process, closes with its X). Much lighter than the full window."""
+    import subprocess
+    with UILOCK:
+        p = QRP["p"]
+        if p is not None and p.poll() is None:
+            return p
+        cmd = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, os.path.abspath(__file__)]
+        cmd += ["--qr"]
+        flags = 0x08000000 if os.name == "nt" else 0
+        p = subprocess.Popen(cmd, env=dict(os.environ, PCPRINT_HOST_PID=str(os.getpid())), creationflags=flags, close_fds=True)
+        QRP["p"] = p
+        try:
+            import ctypes
+            ctypes.windll.user32.AllowSetForegroundWindow(p.pid)
+        except Exception:
+            pass
+        return p
+
+
+def front_qr():
+    try:
+        p = QRP["p"]
+        if p is not None and p.poll() is None:
+            native_front(p.pid, QR_TITLE)
+        else:
+            spawn_qr()
+    except Exception:
+        pass
+
+
 def kill_ui():
+    p = QRP["p"]
+    if p is not None and p.poll() is None:
+        try:
+            p.terminate()
+        except Exception:
+            pass
     p = UIP["p"]
     if p is not None and p.poll() is None:
         try:
@@ -127,6 +166,21 @@ def quit_app(*a):
     EXIT.set()
 
 
+def traymode_get():
+    """True (default) = the window's X only closes the window, the program stays in the tray. False = X quits everything."""
+    try:
+        with open(os.path.join(CFG_DIR, "traymode.txt")) as fh:
+            return fh.read().strip() != "0"
+    except Exception:
+        return True
+
+
+def traymode_set(on):
+    os.makedirs(CFG_DIR, exist_ok=True)
+    with open(os.path.join(CFG_DIR, "traymode.txt"), "w") as fh:
+        fh.write("1" if on else "0")
+
+
 def ui_watch():
     """Watches the window process. Window closed -> only the tray + phone server stay (no window, no browser engine in memory).
     Without a tray icon there would be no way to open it again or to quit, so then the program ends with the window."""
@@ -138,7 +192,7 @@ def ui_watch():
         UIP["p"] = None
         if QUIT["v"]:
             return
-        if tray:
+        if tray and traymode_get():
             if not TRAY_HINT["shown"]:
                 TRAY_HINT["shown"] = True
                 notify("PC Print", "Still running in the tray: the phone QR keeps working. Click the icon to open the window.")
@@ -162,8 +216,13 @@ def start_tray():
     try:
         import pystray
         import pystray._win32  # noqa: makes PyInstaller bundle the Windows backend
-        menu = pystray.Menu(pystray.MenuItem("Open PC Print", lambda icon, item: front(), default=True),
-                            pystray.MenuItem("Quit (stops phone printing)", lambda icon, item: quit_app()))
+        items = [pystray.MenuItem("Show phone QR", lambda icon, item: front_qr(), default=True),     # a click on the icon = the QR
+                 pystray.MenuItem("Open PC Print window", lambda icon, item: front())]
+        if getattr(sys, "frozen", False):
+            items.append(pystray.MenuItem("Start with Windows", lambda icon, item: autostart_set(not autostart_get()),
+                                          checked=lambda item: autostart_get()))
+        items.append(pystray.MenuItem("Quit (stops phone printing)", lambda icon, item: quit_app()))
+        menu = pystray.Menu(*items)
         tray = pystray.Icon("PCPrint", tray_image(), "PC Print - Imranul Hoque Sabbir", menu)
         tray.run_detached()
         return True
@@ -479,7 +538,7 @@ def ui_call(what):
         return json.load(r)
 
 
-def ui_main():
+def ui_main(mode="ui"):
     """The WINDOW process (started with --ui by the main process). It only shows http://127.0.0.1:<port>/ - every piece of data
     (file list, red crosses, settings, phone...) stays in the main process, so closing this process loses nothing that matters,
     and a new window shows the same state again. It ends by itself when the main process is gone."""
@@ -487,7 +546,10 @@ def ui_main():
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     me = os.getpid()
     port = read_port()
-    win = webview.create_window(UI_TITLE, f"http://127.0.0.1:{port}/", width=1120, height=820, min_size=(480, 400))
+    if mode == "qr":
+        win = webview.create_window(QR_TITLE, f"http://127.0.0.1:{port}/qr", width=400, height=660, min_size=(340, 480))
+    else:
+        win = webview.create_window(UI_TITLE, f"http://127.0.0.1:{port}/", width=1120, height=820, min_size=(480, 400))
 
     def dialog(kind):
         if kind == "pick":
@@ -525,7 +587,8 @@ def ui_main():
                     pass
 
     bridge = ThreadingHTTPServer(("127.0.0.1", 0), H)
-    threading.Thread(target=bridge.serve_forever, daemon=True).start()
+    if mode != "qr":
+        threading.Thread(target=bridge.serve_forever, daemon=True).start()
 
     def register():
         for _ in range(60):
@@ -538,7 +601,8 @@ def ui_main():
             except Exception:
                 time.sleep(0.5)
 
-    threading.Thread(target=register, daemon=True).start()
+    if mode != "qr":
+        threading.Thread(target=register, daemon=True).start()
 
     def watchdog():
         bad = 0
@@ -554,13 +618,28 @@ def ui_main():
     def on_shown(*a):
         def lift():
             time.sleep(0.3)
-            native_front(me)
+            native_front(me, QR_TITLE if mode == "qr" else None)
         threading.Thread(target=lift, daemon=True).start()
 
     try:
         win.events.shown += on_shown
     except Exception:
         pass
+
+    def note(what):            # tiny log (settings folder, ui_log.txt) - shows where a slow / hanging window loses its time
+        try:
+            os.makedirs(CFG_DIR, exist_ok=True)
+            with open(os.path.join(CFG_DIR, "ui_log.txt"), "a", encoding="utf-8") as fh:
+                fh.write("%s  %s  pid %d  %s\n" % (time.strftime("%H:%M:%S"), mode, me, what))
+        except Exception:
+            pass
+
+    note("window process started")
+    for ev, txt in (("shown", "window shown"), ("loaded", "page loaded")):
+        try:
+            getattr(win.events, ev).__iadd__(lambda *a, t=txt: note(t))
+        except Exception:
+            pass
 
     def on_closed(*a):
         t = threading.Timer(5, lambda: os._exit(0))     # never stay behind as a hidden process
@@ -581,6 +660,9 @@ def ui_main():
 def main():
     if "--ui" in sys.argv:             # the window process (see ui_main)
         ui_main()
+        return
+    if "--qr" in sys.argv:             # the small phone-QR window (opened from the tray icon)
+        ui_main("qr")
         return
     if "--unregister" in sys.argv:
         unregister_open_with()
@@ -633,6 +715,8 @@ def main():
     updatemgr.HOOKS["quit"] = quit_app
     updatemgr.HOOKS["notify"] = notify
     server.HOOKS["front"] = front
+    server.HOOKS["traymode_get"] = traymode_get
+    server.HOOKS["traymode_set"] = traymode_set
     if getattr(sys, "frozen", False):
         server.HOOKS["autostart_get"] = autostart_get
         server.HOOKS["autostart_set"] = autostart_set

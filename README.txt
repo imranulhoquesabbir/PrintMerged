@@ -15,7 +15,9 @@ Never saved : file list and uploaded files (gone when you quit).
 TRAY MODE  (window closed = only the phone part keeps running)
  - The X button of the window only closes the WINDOW. PC Print keeps running as a small tray icon (no window, no browser engine in
    memory): the phone QR / link keeps working, phones can still send files, remove pages with the red cross and print.
-   Tray icon: click = open the window again, right click > "Quit (stops phone printing)" = really quit.
+   Tray icon: click = small window with the phone QR (and PIN). Right click: "Show phone QR", "Open PC Print window",
+   "Start with Windows" (tick = the tray part starts by itself when Windows starts, no window; untick = nothing starts, QR is off
+   until you open the program), "Quit (stops phone printing)" = really quit.
  - The window is a separate process now (PCPrint.exe --ui). All data lives in the tray part: file list, red-cross pages, settings,
    PIN, print jobs. A new window shows exactly the same state again (also the ticked pages and the Transform changes: the window
    saves them to the tray part every second). The phone and the PC window always see the same list.

@@ -63,7 +63,7 @@ LOCAL = ("127.0.0.1", "::1")
 PH = {"ok": False, "port": 0, "fails": 0, "until": 0}
 PH_FILE = os.path.join(CFG_DIR, "phone.json")
 SREV = {"n": 0}
-LOCAL_ONLY = ("/api/add", "/api/pick", "/api/paste", "/api/autostart", "/api/phone/", "/api/x", "/api/update", "/api/save", "/api/ui/")   # /api/savedir, /api/savepdf: write to this PC's disk
+LOCAL_ONLY = ("/api/add", "/api/pick", "/api/paste", "/api/autostart", "/api/traymode", "/api/phone/", "/api/x", "/api/update", "/api/save", "/api/ui/")   # /api/savedir, /api/savepdf: write to this PC's disk
 
 
 PLOCK2 = threading.Lock()
@@ -573,6 +573,14 @@ def pub(f):
             "asps": f.get("asps") or [], "gone": sorted(GONE.get(f["id"], ()))}
 
 
+@app.get("/qr")
+def qr_page():
+    """Small page for the tray icon's 'Show phone QR' window (PC only: phones get 'forbidden' from guard)."""
+    r = send_file(res("static/qr.html"))
+    r.headers["Cache-Control"] = "no-store"
+    return r
+
+
 @app.get("/")
 def index():
     page = "index.html" if origin() == "pc" else "phone.html"
@@ -800,6 +808,25 @@ def xpick():
     except Exception as e:
         return jsonify(error=str(e)), 500
     return jsonify(**register_extra(paths or []))
+
+
+@app.get("/api/traymode")
+def traymode_get():
+    h = HOOKS.get("traymode_get")
+    return jsonify(available=bool(h), on=bool(h()) if h else True)
+
+
+@app.post("/api/traymode")
+def traymode_set():
+    h = HOOKS.get("traymode_set")
+    if not h:
+        return jsonify(error="Not available"), 400
+    on = bool((request.get_json(silent=True) or {}).get("on"))
+    try:
+        h(on)
+    except Exception as e:
+        return jsonify(error=str(e)), 500
+    return jsonify(on=on)
 
 
 @app.get("/api/autostart")
