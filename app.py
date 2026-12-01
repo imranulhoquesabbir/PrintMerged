@@ -657,12 +657,103 @@ def ui_main(mode="ui"):
     os._exit(0)
 
 
+def qr_main():
+    """The small QR window from the tray icon. Plain tkinter (no browser engine, no .NET): opens almost at once.
+    It asks the main process for the link / PIN and draws the QR itself. Raises ImportError if tkinter is missing."""
+    import tkinter as tk
+    import base64, io
+    import qrcode
+    try:
+        import ctypes
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)      # sharp text on high-DPI screens
+    except Exception:
+        pass
+    root = tk.Tk()
+    root.title(QR_TITLE)
+    root.configure(bg="white")
+    root.geometry("360x%d" % 520)
+    root.minsize(320, 300)
+    FG, MUT = "#111827", "#6b7280"
+    tk.Label(root, text="Print from your phone", bg="white", fg=FG, font=("Segoe UI", 13, "bold")).pack(pady=(12, 4))
+
+    def block(title):
+        box = tk.Frame(root, bg="white")
+        tk.Label(box, text=title, bg="white", fg=MUT, font=("Segoe UI", 9, "bold")).pack()
+        img = tk.Label(box, bg="white")
+        img.pack(pady=4)
+        url = tk.Label(box, bg="white", fg=FG, font=("Consolas", 9), wraplength=330)
+        url.pack()
+        pin = tk.Label(box, bg="white", fg=MUT, font=("Segoe UI", 9))
+        pin.pack(pady=(2, 8))
+        return {"box": box, "img": img, "url": url, "pin": pin, "last": None, "photo": None}
+
+    lan, net = block("Same Wi-Fi"), block("Internet link")
+    lan["box"].pack(fill="x")
+
+    def draw(b, text, pin_text):
+        if text and text != b["last"]:
+            buf = io.BytesIO()
+            qrcode.make(text, box_size=5, border=2).save(buf, "PNG")
+            b["photo"] = tk.PhotoImage(data=base64.b64encode(buf.getvalue()))
+            b["img"].configure(image=b["photo"])
+            b["last"] = text
+        b["url"].configure(text=text or "")
+        b["pin"].configure(text=pin_text)
+
+    def info():
+        port = read_port()
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/phone/info", timeout=2) as r:
+            return json.load(r)
+
+    bad = [0]
+
+    def refresh():
+        try:
+            d = info()
+            bad[0] = 0
+            if d.get("active"):
+                draw(lan, d.get("url"), ("PIN needed: " + str(d.get("pin"))) if d.get("pw_on") else "No PIN")
+            else:
+                lan["img"].configure(image="")
+                lan["last"] = None
+                draw(lan, "This port is busy, so the phone link is off.", "")
+            n = d.get("net") or {}
+            if n.get("state") and n.get("state") != "off":
+                net["box"].pack(fill="x")
+                if n.get("url"):
+                    draw(net, n["url"], ("PIN needed: " + str(d.get("net_pin"))) if d.get("net_pw_on") else "No PIN")
+                else:
+                    net["img"].configure(image="")
+                    net["last"] = None
+                    draw(net, n.get("error") or "Making the link...", "")
+            else:
+                net["box"].pack_forget()
+        except Exception:
+            bad[0] += 1
+            if bad[0] >= 3:                      # the main process is gone (quit / update / crash)
+                root.destroy()
+                return
+        root.after(3000, refresh)
+
+    refresh()
+    root.update_idletasks()
+    root.geometry("360x%d" % max(300, min(root.winfo_reqheight() + 10, 900)))
+    root.lift()
+    root.attributes("-topmost", True)
+    root.after(400, lambda: root.attributes("-topmost", False))
+    root.mainloop()
+    os._exit(0)
+
+
 def main():
     if "--ui" in sys.argv:             # the window process (see ui_main)
         ui_main()
         return
     if "--qr" in sys.argv:             # the small phone-QR window (opened from the tray icon)
-        ui_main("qr")
+        try:
+            qr_main()                  # light: plain tkinter window
+        except ImportError:
+            ui_main("qr")              # no tkinter in this build: the (slower) browser-engine window
         return
     if "--unregister" in sys.argv:
         unregister_open_with()
