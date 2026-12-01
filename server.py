@@ -63,7 +63,7 @@ LOCAL = ("127.0.0.1", "::1")
 PH = {"ok": False, "port": 0, "fails": 0, "until": 0}
 PH_FILE = os.path.join(CFG_DIR, "phone.json")
 SREV = {"n": 0}
-LOCAL_ONLY = ("/api/add", "/api/pick", "/api/paste", "/api/autostart", "/api/phone/", "/api/x", "/api/update", "/api/save")   # /api/savedir, /api/savepdf: write to this PC's disk
+LOCAL_ONLY = ("/api/add", "/api/pick", "/api/paste", "/api/autostart", "/api/phone/", "/api/x", "/api/update", "/api/save", "/api/ui/")   # /api/savedir, /api/savepdf: write to this PC's disk
 
 
 PLOCK2 = threading.Lock()
@@ -586,6 +586,37 @@ def ping():
     return jsonify(app="pcprint")
 
 
+# The PC window is a separate process that can be closed while this program keeps running in the tray (phone QR stays active).
+# What only the window knows (ticked pages, Transform changes) is kept here, so a new window shows the same work again.
+# Kept in memory only, like the file list: gone when the program quits.
+UIST = {"state": ""}
+UIBR = {"port": 0}      # local port of the window process that opens the file / folder dialogs (see app.py ui_main)
+
+
+@app.get("/api/ui/state")
+def ui_state_get():
+    return jsonify(state=UIST["state"])
+
+
+@app.post("/api/ui/state")
+def ui_state_set():
+    d = request.get_json(silent=True) or {}
+    s = d.get("state")
+    if isinstance(s, str) and len(s) < 8_000_000:
+        UIST["state"] = s
+    return jsonify(ok=True)
+
+
+@app.post("/api/ui/register")
+def ui_register():
+    d = request.get_json(silent=True) or {}
+    try:
+        UIBR["port"] = int(d.get("port") or 0)
+    except Exception:
+        UIBR["port"] = 0
+    return jsonify(ok=True)
+
+
 def _hang_trace():
     """DEBUG: after every /api/add (a file handed over by Image Fixer / Send to) write the stack of ALL threads to
     hang_trace.txt (in the PCPrint settings folder) after 10 s and after 30 s.  If the window hangs, this file shows
@@ -899,6 +930,7 @@ def del_all():
             drop_file(fid)
         ORDER.clear()
         GONE.clear()
+        UIST["state"] = ""
         bump()
     return jsonify(ok=True)
 

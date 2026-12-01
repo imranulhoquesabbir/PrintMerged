@@ -12,6 +12,20 @@ Windows firewall asks once: Allow on Private networks, or the phone cannot conne
 Saved always: page numbers, printer options, phone PIN/port, printer profiles (in %APPDATA%\PCPrint).
 Never saved : file list and uploaded files (gone when you quit).
 
+TRAY MODE  (window closed = only the phone part keeps running)
+ - The X button of the window only closes the WINDOW. PC Print keeps running as a small tray icon (no window, no browser engine in
+   memory): the phone QR / link keeps working, phones can still send files, remove pages with the red cross and print.
+   Tray icon: click = open the window again, right click > "Quit (stops phone printing)" = really quit.
+ - The window is a separate process now (PCPrint.exe --ui). All data lives in the tray part: file list, red-cross pages, settings,
+   PIN, print jobs. A new window shows exactly the same state again (also the ticked pages and the Transform changes: the window
+   saves them to the tray part every second). The phone and the PC window always see the same list.
+ - "Start with Windows" (top bar) starts ONLY the tray part, without a window. Opening the program again, or "Open with" /
+   "Send to" a file, brings up the window.
+ - The file list, ticked pages and Transform changes are still not saved to disk: they are gone after "Quit" or a restart.
+ - Without a working tray icon the program ends when the window is closed (there would be no way to open or quit it).
+ - Phone printing while no window is open works the same as with a window (printing happens in the tray part).
+ - Killing PCPrint.exe in the Task Manager stops everything, QR included. The window ends by itself when the tray part is gone.
+
 Other apps / Share:  the old Phone Print API is kept, so your other app can connect the same way:
   POST /api/login {"pin":"1234"}  (always answers ok when the PIN switch is off, keep the cookie)
   GET  /api/files

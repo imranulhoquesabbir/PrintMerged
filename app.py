@@ -12,9 +12,14 @@ CFG_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "PC
 
 MUTEX = None   # keeps the "one window only" lock alive
 EXTS = (".pdf", ".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tif", ".tiff")
-win = None
 tray = None
 QUIT = {"v": False}
+EXIT = threading.Event()       # set -> the background part shuts down (tray "Quit", update, or the window closed and there is no tray)
+UIP = {"p": None}              # the window is a SEPARATE process (see ui_main). Closing it frees all its memory; this process stays
+UILOCK = threading.Lock()      # (tray + phone server) and starts a new window on demand.
+UI_TOKEN = os.urandom(8).hex()
+UI_TITLE = "PC Print"
+TRAY_HINT = {"shown": False}
 
 
 def tray_image():
@@ -30,13 +35,12 @@ def tray_image():
     return img
 
 
-def native_front():
+def native_front(pid):
     """Windows does not let a program that runs in the background take the front: the window only blinks in the task bar.
     The tap on ALT lifts that rule for this moment (same trick as printing.py).
-    Runs in a Flask thread, so it must never WAIT for the window's own (UI) thread: before, GetWindowTextW /
-    ShowWindow / BringWindowToTop on our own window sent messages to the UI thread and blocked until it answered
-    (a hang when the UI thread was busy).  Now: FindWindowW (no message), ShowWindowAsync (posts, does not wait).
-    Returns True when the window was found."""
+    `pid` = the window process (the window lives in its own process, see ui_main).
+    Runs in a Flask thread, so it must never WAIT for the window's own (UI) thread: FindWindowW (no message),
+    ShowWindowAsync (posts, does not wait).  Returns True when the window was found."""
     try:
         import ctypes
         from ctypes import wintypes
@@ -47,14 +51,14 @@ def native_front():
         u.ShowWindowAsync.argtypes = [wintypes.HWND, ctypes.c_int]
         u.SetForegroundWindow.argtypes = [wintypes.HWND]
         u.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-        hwnd = u.FindWindowW(None, "PC Print")
+        hwnd = u.FindWindowW(None, UI_TITLE)
         if not hwnd:
             return False
-        pid = wintypes.DWORD()
-        u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        if pid.value != os.getpid():          # another program has a window with the same title
+        p = wintypes.DWORD()
+        u.GetWindowThreadProcessId(hwnd, ctypes.byref(p))
+        if p.value != pid:                    # another program has a window with the same title
             return False
-        u.ShowWindowAsync(hwnd, 9 if u.IsIconic(hwnd) else 5)     # SW_RESTORE / SW_SHOW (hidden in the tray too)
+        u.ShowWindowAsync(hwnd, 9 if u.IsIconic(hwnd) else 5)     # SW_RESTORE / SW_SHOW
         u.keybd_event(0x12, 0, 0, 0)                              # ALT down / up
         u.keybd_event(0x12, 0, 2, 0)
         u.SetForegroundWindow(hwnd)
@@ -63,23 +67,84 @@ def native_front():
         return False
 
 
+def ui_alive():
+    p = UIP["p"]
+    return p is not None and p.poll() is None
+
+
+def spawn_ui():
+    """Start the window process (if none is open). The file list, red crosses, settings, PIN... all live in THIS process, so a new
+    window shows the same state as the old one and the phone."""
+    import subprocess
+    with UILOCK:
+        if ui_alive():
+            return UIP["p"]
+        if getattr(sys, "frozen", False):
+            cmd = [sys.executable]
+        else:
+            cmd = [sys.executable, os.path.abspath(__file__)]
+        cmd += ["--ui"]
+        env = dict(os.environ, PCPRINT_UI_TOKEN=UI_TOKEN, PCPRINT_HOST_PID=str(os.getpid()))
+        flags = 0x08000000 if os.name == "nt" else 0             # CREATE_NO_WINDOW (the window itself is a normal window)
+        p = subprocess.Popen(cmd, env=env, creationflags=flags, close_fds=True)
+        UIP["p"] = p
+        try:                                                     # this process just got a click / request: the new window may take the front
+            import ctypes
+            ctypes.windll.user32.AllowSetForegroundWindow(p.pid)
+        except Exception:
+            pass
+        return p
+
+
 def front():
-    """Show the window (also when it is hidden in the tray) and bring it to the front."""
-    if native_front():
-        return
-    try:                                       # fallback only when the native window was not found
-        win.show()
-        win.restore()
+    """Show the window: bring the open one forward, or open a new one (the program may be only in the tray)."""
+    try:
+        if ui_alive():
+            native_front(UIP["p"].pid)       # false = still starting, it shows itself
+        else:
+            spawn_ui()
     except Exception:
         pass
+
+
+def kill_ui():
+    p = UIP["p"]
+    if p is not None and p.poll() is None:
+        try:
+            p.terminate()
+            p.wait(3)
+        except Exception:
+            try:
+                p.kill()
+            except Exception:
+                pass
 
 
 def quit_app(*a):
+    """Really quit: window process + phone server + tray (tray 'Quit', and the updater before it copies the new files)."""
     QUIT["v"] = True
-    try:
-        win.destroy()
-    except Exception:
-        pass
+    kill_ui()
+    EXIT.set()
+
+
+def ui_watch():
+    """Watches the window process. Window closed -> only the tray + phone server stay (no window, no browser engine in memory).
+    Without a tray icon there would be no way to open it again or to quit, so then the program ends with the window."""
+    while not EXIT.is_set():
+        time.sleep(0.7)
+        p = UIP["p"]
+        if p is None or p.poll() is None:
+            continue
+        UIP["p"] = None
+        if QUIT["v"]:
+            return
+        if tray:
+            if not TRAY_HINT["shown"]:
+                TRAY_HINT["shown"] = True
+                notify("PC Print", "Still running in the tray: the phone QR keeps working. Click the icon to open the window.")
+        else:
+            EXIT.set()
+            return
 
 
 def notify(title, text):
@@ -98,7 +163,7 @@ def start_tray():
         import pystray
         import pystray._win32  # noqa: makes PyInstaller bundle the Windows backend
         menu = pystray.Menu(pystray.MenuItem("Open PC Print", lambda icon, item: front(), default=True),
-                            pystray.MenuItem("Quit", lambda icon, item: quit_app()))
+                            pystray.MenuItem("Quit (stops phone printing)", lambda icon, item: quit_app()))
         tray = pystray.Icon("PCPrint", tray_image(), "PC Print - Imranul Hoque Sabbir", menu)
         tray.run_detached()
         return True
@@ -394,7 +459,129 @@ def bind(port):
     return s.server_port
 
 
+def read_port():
+    try:
+        with open(port_file()) as fh:
+            return int(fh.read().strip())
+    except Exception:
+        return 0
+
+
+def ui_call(what):
+    """Host side: the file / folder dialogs belong to the window, so they are opened by the window process
+    (it listens on a small local port and tells us which one in /api/ui/register)."""
+    b = server.UIBR
+    if not b.get("port"):
+        raise RuntimeError("The window is not ready yet")
+    req = urllib.request.Request(f"http://127.0.0.1:{b['port']}/{what}", data=b"{}",
+                                 headers={"X-Token": UI_TOKEN, "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=900) as r:
+        return json.load(r)
+
+
+def ui_main():
+    """The WINDOW process (started with --ui by the main process). It only shows http://127.0.0.1:<port>/ - every piece of data
+    (file list, red crosses, settings, phone...) stays in the main process, so closing this process loses nothing that matters,
+    and a new window shows the same state again. It ends by itself when the main process is gone."""
+    import webview
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    me = os.getpid()
+    port = read_port()
+    win = webview.create_window(UI_TITLE, f"http://127.0.0.1:{port}/", width=1120, height=820, min_size=(480, 400))
+
+    def dialog(kind):
+        if kind == "pick":
+            k = webview.FileDialog.OPEN if hasattr(webview, "FileDialog") else webview.OPEN_DIALOG
+            r = win.create_file_dialog(
+                k, allow_multiple=True,
+                file_types=("PDF and images (*.pdf;*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.gif;*.tif;*.tiff)",))
+            return {"paths": list(r or [])}
+        k = webview.FileDialog.FOLDER if hasattr(webview, "FileDialog") else webview.FOLDER_DIALOG
+        r = win.create_file_dialog(k)
+        return {"path": str(list(r)[0]) if r else ""}
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            try:
+                if self.headers.get("X-Token") != os.environ.get("PCPRINT_UI_TOKEN", "x") or self.path.strip("/") not in ("pick", "pickdir"):
+                    self.send_response(403)
+                    self.end_headers()
+                    return
+                body = json.dumps(dialog(self.path.strip("/"))).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except Exception as e:
+                try:
+                    self.send_response(500)
+                    self.end_headers()
+                    self.wfile.write(str(e).encode()[:200])
+                except Exception:
+                    pass
+
+    bridge = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=bridge.serve_forever, daemon=True).start()
+
+    def register():
+        for _ in range(60):
+            try:
+                req = urllib.request.Request(f"http://127.0.0.1:{read_port()}/api/ui/register",
+                                             data=json.dumps({"port": bridge.server_port}).encode(),
+                                             headers={"Content-Type": "application/json"})
+                urllib.request.urlopen(req, timeout=3).read()
+                return
+            except Exception:
+                time.sleep(0.5)
+
+    threading.Thread(target=register, daemon=True).start()
+
+    def watchdog():
+        bad = 0
+        while True:
+            time.sleep(2)
+            p = read_port()
+            bad = 0 if (p and ping(p)) else bad + 1
+            if bad >= 5:                         # the main process is gone (quit / update / crash): this window has no data source any more
+                os._exit(0)
+
+    threading.Thread(target=watchdog, daemon=True).start()
+
+    def on_shown(*a):
+        def lift():
+            time.sleep(0.3)
+            native_front(me)
+        threading.Thread(target=lift, daemon=True).start()
+
+    try:
+        win.events.shown += on_shown
+    except Exception:
+        pass
+
+    def on_closed(*a):
+        t = threading.Timer(5, lambda: os._exit(0))     # never stay behind as a hidden process
+        t.daemon = True
+        t.start()
+
+    try:
+        win.events.closed += on_closed
+    except Exception:
+        pass
+    try:
+        webview.start(private_mode=False, storage_path=os.path.join(CFG_DIR, "webview"))
+    except TypeError:      # an old pywebview without these options
+        webview.start()
+    os._exit(0)
+
+
 def main():
+    if "--ui" in sys.argv:             # the window process (see ui_main)
+        ui_main()
+        return
     if "--unregister" in sys.argv:
         unregister_open_with()
         return
@@ -440,50 +627,9 @@ def main():
     if paths:
         server.register(paths, sort=True)
 
-    import webview
-    global win
     tray_ok = start_tray()
-    win = webview.create_window("PC Print", f"http://127.0.0.1:{port}/", width=1120, height=820,
-                                min_size=(480, 400),
-                                hidden=startup and tray_ok,        # started by Windows: only the tray icon
-                                minimized=startup and not tray_ok)
-
-    def on_closing(*a):
-        # with "Start with Windows" on, the X button hides the window to the tray
-        if not QUIT["v"] and tray and autostart_get():
-            win.hide()
-            return False
-        return True
-
-    win.events.closing += on_closing
-
-    def on_closed(*a):
-        # the window is gone: if the rest of the shut down hangs for any reason, the process is ended anyway, so it can
-        # never stay in the background holding the 'one window' lock (then no new window could open any more)
-        t = threading.Timer(8, lambda: os._exit(0))
-        t.daemon = True
-        t.start()
-
-    try:
-        win.events.closed += on_closed
-    except Exception:
-        pass
-
-    def pick():
-        kind = webview.FileDialog.OPEN if hasattr(webview, "FileDialog") else webview.OPEN_DIALOG
-        r = win.create_file_dialog(
-            kind, allow_multiple=True,
-            file_types=("PDF and images (*.pdf;*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.gif;*.tif;*.tiff)",))
-        return list(r or [])
-
-    server.HOOKS["pick"] = pick
-
-    def pickdir():
-        kind = webview.FileDialog.FOLDER if hasattr(webview, "FileDialog") else webview.FOLDER_DIALOG
-        r = win.create_file_dialog(kind)
-        return str(list(r)[0]) if r else ""
-
-    server.HOOKS["pickdir"] = pickdir
+    server.HOOKS["pick"] = lambda: ui_call("pick").get("paths") or []
+    server.HOOKS["pickdir"] = lambda: ui_call("pickdir").get("path") or ""
     updatemgr.HOOKS["quit"] = quit_app
     updatemgr.HOOKS["notify"] = notify
     server.HOOKS["front"] = front
@@ -491,14 +637,20 @@ def main():
         server.HOOKS["autostart_get"] = autostart_get
         server.HOOKS["autostart_set"] = autostart_set
     updatemgr.start()      # auto update: looks for a new build a few seconds after start (if switched on)
-    try:
-        # same profile every start: the window opens faster than with a new temporary one each time
-        webview.start(private_mode=False, storage_path=os.path.join(server.CFG_DIR, "webview"))
-    except TypeError:      # an old pywebview without these options
-        webview.start()
+
+    # Started by Windows with the tray icon working: NO window at all, only the tray + the phone server (very little memory).
+    # Otherwise (normal start, or no tray icon) the window opens now.
+    if not (startup and tray_ok):
+        spawn_ui()
+    threading.Thread(target=ui_watch, daemon=True).start()
+
+    while not EXIT.wait(1):            # the main process lives on: tray + phone server, with or without a window
+        pass
+
     t = threading.Timer(5, lambda: os._exit(0))        # if one of the steps below hangs, end the process anyway
     t.daemon = True
     t.start()
+    kill_ui()
     if tray:
         try:
             tray.stop()
