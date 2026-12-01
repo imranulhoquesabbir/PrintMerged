@@ -442,6 +442,7 @@ button,select,input{transition:background-color .15s,border-color .15s,box-shado
       <p class="mut" id="updmsg"></p>
       <div class="about">PC Print · made by <b>Imranul Hoque Sabbir</b></div>
       <label id="autolbl" class="row" hidden title="Open PC Print minimized when Windows starts" style="margin-top:6px;border-top:1px solid var(--bd);padding-top:8px"><input type="checkbox" id="auto"> <span class="name">Start with Windows</span></label>
+      <label id="traylbl" class="row" hidden title="On: the X button only closes the window and the phone QR keeps working from the tray. Off: the X button quits the whole program." style="margin-top:6px"><input type="checkbox" id="traymode"> <span class="name">Keep running in tray when window is closed</span></label>
     </div>
   </div>
     <button id="bopen" class="p s1only ibtn" title="Preview &amp; Print">Preview<span class="lbl2"> &amp; Print</span><svg class="ic i-arrow-right" aria-hidden="true"><use href="#i-arrow-right"/></svg></button>
@@ -2365,6 +2366,20 @@ async function initAuto(){
     $('#autolbl').hidden=false;$('#auto').checked=j.on;
   }catch{}
 }
+async function initTray(){
+  try{
+    const j=await (await api('/api/traymode')).json();
+    if(!j.available)return;
+    $('#traylbl').hidden=false;$('#traymode').checked=j.on;
+  }catch{}
+}
+$('#traymode').onchange=async()=>{
+  const on=$('#traymode').checked;
+  try{
+    const r=await api('/api/traymode',{method:'POST',headers:JH,body:JSON.stringify({on})});
+    if(!r.ok){$('#traymode').checked=!on;toast('Could not change it')}
+  }catch{$('#traymode').checked=!on;toast('Could not change it')}
+};
 $('#auto').onchange=async()=>{
   const on=$('#auto').checked;
   try{
@@ -2479,7 +2494,7 @@ async function uiRestore(){
 }
 addEventListener('pagehide',()=>uiSave(true));
 
-(async()=>{initAuto();upLoad();svLoad();await loadSettings();numNote();await refresh(true);await uiRestore();UISNAP=uiSnapshot();setInterval(()=>uiSave(false),1000);setInterval(()=>{if(!document.hidden)refresh()},1200);document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()})})();
+(async()=>{initAuto();initTray();upLoad();svLoad();await loadSettings();numNote();await refresh(true);await uiRestore();UISNAP=uiSnapshot();setInterval(()=>uiSave(false),1000);setInterval(()=>{if(!document.hidden)refresh()},1200);document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()})})();
 </script>
 </body>
 </html>

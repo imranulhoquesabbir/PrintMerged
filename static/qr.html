@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PC Print - Phone QR</title>
+<style>
+:root{--bg:#f6f7fb;--fg:#111827;--mut:#6b7280;--card:#fff;--bd:#e5e7eb;--ac:#2563eb}
+@media(prefers-color-scheme:dark){:root{--bg:#111318;--fg:#f3f4f6;--mut:#9ca3af;--card:#1b1e26;--bd:#2a2f3a}}
+*{box-sizing:border-box}body{margin:0;padding:16px;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,Segoe UI,sans-serif;text-align:center}
+h1{font-size:16px;margin:0 0 12px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:14px;margin-bottom:12px}
+.card h2{font-size:13px;margin:0 0 8px;color:var(--mut);font-weight:600}
+img{width:210px;height:210px;max-width:100%;background:#fff;border-radius:8px;image-rendering:pixelated}
+.url{font:12px ui-monospace,Consolas,monospace;word-break:break-all;margin-top:8px;user-select:all}
+.pin{margin-top:6px;color:var(--mut);font-size:12px}
+.err{color:#dc2626}
+</style></head><body>
+<h1>Print from your phone</h1>
+<div class="card" id="lan"><h2>Same Wi-Fi</h2><img id="q1" alt="QR"><div class="url" id="u1">...</div><div class="pin" id="p1"></div></div>
+<div class="card" id="net" hidden><h2>Internet link</h2><img id="q2" alt="QR"><div class="url" id="u2"></div><div class="pin" id="p2"></div></div>
+<script>
+let last1='',last2='';
+async function tick(){
+  try{
+    const d=await (await fetch('/api/phone/info',{cache:'no-store'})).json();
+    const u1=$('u1');
+    if(d.active){
+      if(d.url!==last1){last1=d.url;$('q1').src='/api/phone/qr?t='+Date.now();$('q1').hidden=false}
+      $('u1').textContent=d.url;$('u1').className='url';
+      $('p1').textContent=d.pw_on?'PIN needed: '+d.pin:'No PIN';
+    }else{$('q1').hidden=true;$('u1').textContent='This port is busy, so the phone link is off.';$('u1').className='url err';$('p1').textContent=''}
+    const n=d.net||{};
+    $('net').hidden=!(n.state&&n.state!=='off');
+    if(n.url){
+      if(n.url!==last2){last2=n.url;$('q2').src='/api/phone/qr?mode=net&t='+Date.now()}
+      $('u2').textContent=n.url;$('p2').textContent=d.net_pw_on?'PIN needed: '+d.net_pin:'No PIN';$('q2').hidden=false;
+    }else{$('q2').hidden=true;$('u2').textContent=n.error||'Making the link...';$('p2').textContent=''}
+  }catch{$('u1').textContent='Cannot reach PC Print.'}
+}
+function $(i){return document.getElementById(i)}
+tick();setInterval(tick,3000);
+</script></body></html>
