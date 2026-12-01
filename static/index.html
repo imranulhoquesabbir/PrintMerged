@@ -2446,7 +2446,40 @@ $('#updgo').onclick=async()=>{
   }catch{$('#updmerr').textContent='Could not start the update.'}
   upLoad();
 };
-(async()=>{initAuto();upLoad();svLoad();await loadSettings();numNote();await refresh(true);setInterval(()=>{if(!document.hidden)refresh()},1200);document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()})})();
+/* ---------------- keep the window's own work on the program ----------------
+   This window can be closed while PC Print keeps running in the tray (the phone QR stays active, the file list stays). What only
+   this window knows - the ticked pages and the Transform changes - is saved to the program every second and put back when a new
+   window opens, so the new window looks exactly like the old one. (The file list and the red crosses are on the program already.) */
+let UISNAP='';
+function uiSnapshot(){
+  const has=TFX.length>0||TFDEL.size>0||Object.values(LAY).some(l=>l&&l.touched);
+  return JSON.stringify({desel:[...DESEL],tf:has?tfState():''});
+}
+function uiSave(keep){
+  let s;try{s=uiSnapshot()}catch{return}
+  if(s===UISNAP)return;
+  UISNAP=s;
+  try{fetch('/api/ui/state',{method:'POST',headers:JH,body:JSON.stringify({state:s}),keepalive:!!keep})}catch{}
+}
+async function uiRestore(){
+  try{
+    const j=await (await api('/api/ui/state')).json();
+    if(!j.state||!FILES.length)return;
+    const o=JSON.parse(j.state),ids=new Set(FILES.map(f=>f.id)),alive=k=>ids.has(String(k).split(':')[0]);
+    (o.desel||[]).filter(alive).forEach(k=>DESEL.add(k));
+    if(o.tf){
+      const t=JSON.parse(o.tf);
+      Object.keys(t.LAY||{}).forEach(k=>{if(!alive(k))delete t.LAY[k]});
+      t.TFDEL=(t.TFDEL||[]).filter(alive);
+      tfLoad(JSON.stringify(t));
+    }
+    renderPages();updateCount();
+    if(STEP===2)pvRefresh();
+  }catch{}
+}
+addEventListener('pagehide',()=>uiSave(true));
+
+(async()=>{initAuto();upLoad();svLoad();await loadSettings();numNote();await refresh(true);await uiRestore();UISNAP=uiSnapshot();setInterval(()=>uiSave(false),1000);setInterval(()=>{if(!document.hidden)refresh()},1200);document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()})})();
 </script>
 </body>
 </html>
