@@ -713,7 +713,12 @@ function updateCount(){
 }
 function parseRange(t){
   const total=allPages().length,out=new Set(),bad=[];let over=false;
-  t.replace(/\s*[-–—:]\s*/g,'-').split(/[,;\s]+/).filter(Boolean).forEach(tok=>{
+  t=t.replace(/[\u09E6-\u09EF\u0660-\u0669\u06F0-\u06F9\uFF10-\uFF19]/g,c=>{const x=c.charCodeAt(0);   // Bengali / Arabic / full-width digits -> 0-9
+      return String(x>=0xFF10?x-0xFF10:x>=0x9E6?x-0x9E6:x>=0x6F0?x-0x6F0:x-0x660)})
+    .replace(/\s+(?:to|theke|থেকে)\s+/gi,'-')
+    .replace(/[,;،，、।|/\\.]+/g,',')   // any kind of comma / separator
+    .replace(/\s*[-–—−~:]+\s*/g,'-');
+  t.split(/[,\s]+/).filter(Boolean).forEach(tok=>{
     const m=tok.match(/^(\d+)(?:-(\d+))?$/);
     if(!m){bad.push(tok);return}
     let a=+m[1],b=m[2]?+m[2]:a;if(a>b)[a,b]=[b,a];
@@ -729,7 +734,7 @@ function applyRange(){
   if(r.bad.length)return toast('Cannot read: '+r.bad.join(', ')+'\nUse a format like 1-5, 8, 10-12');
   if(!r.out.size)return toast(`No such page. This document has ${r.total} page${r.total>1?'s':''}.`);
   allPages().forEach(p=>setSel(key(p.f,p.p),r.out.has(p.n)));
-  if(r.over)toast(`Pages beyond ${r.total} were ignored`);
+  if(r.over)toast(`Pages beyond ${r.total} were ignored`);else toast(`${r.out.size} page${r.out.size>1?'s':''} selected`);
   $('#prange').blur();updateCount();if(STEP===2)pvRefresh();
 }
 $('#bapply').onclick=applyRange;
