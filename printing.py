@@ -1,4 +1,4 @@
-import base64
+import base64, json, os
 import win32print, win32ui, win32gui, win32con, win32api
 from PIL import ImageWin, Image
 
@@ -11,6 +11,24 @@ PHYSICALWIDTH, PHYSICALHEIGHT, PHYSICALOFFSETX, PHYSICALOFFSETY = 110, 111, 112,
 # DocumentProperties modes
 DM_OUT_BUFFER, DM_IN_PROMPT, DM_IN_BUFFER = 2, 4, 8
 IDOK = 1
+
+# the user's own named paper sizes
+CUSTOM_FILE = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "PCPrint", "custom_sizes.json")
+
+
+def load_custom():
+    try:
+        with open(CUSTOM_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def save_custom(d):
+    os.makedirs(os.path.dirname(CUSTOM_FILE), exist_ok=True)
+    with open(CUSTOM_FILE, "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False)
+
 
 PRINT_MAX_DPI = 600.0   # render the page at the printer's resolution, up to this (was 300)
 
@@ -81,12 +99,18 @@ def caps(name):
                            "h": (sz.get("cy") or 0) / 1000 or None, "custom": True})
             seen.add(n)
 
+    for n, (w, hh) in load_custom().items():
+        if n not in seen:
+            papers.append({"name": n, "id": 256, "pw": round(w * 10), "pl": round(hh * 10),
+                           "w": w, "h": hh, "custom": True, "mine": True})
+            seen.add(n)
+
     d = {"paper": None, "color": True, "duplex": "off"}
     if dm is not None:
         try:
             pid = dm.PaperSize
             for p in papers:
-                if p["id"] == pid:
+                if p["id"] == pid and not p.get("mine"):
                     d["paper"] = p["name"]
             if pid == 256:
                 pw, pl = int(dm.PaperWidth), int(dm.PaperLength)
@@ -234,7 +258,7 @@ def build_dm(name, paper, color, duplex, orient, c, profile=None):
     if p:
         if p.get("pw"):
             dm.PaperSize, dm.PaperWidth, dm.PaperLength = 256, p["pw"], p["pl"]
-            dm.Fields |= DM_PAPERSIZE | DM_PAPERWIDTH | DM_PAPERLENGTH
+            dm.Fields = (dm.Fields | DM_PAPERSIZE | DM_PAPERWIDTH | DM_PAPERLENGTH) & ~DM_FORMNAME
         elif p["id"]:
             dm.PaperSize = p["id"]
             dm.Fields = (dm.Fields | DM_PAPERSIZE) & ~(DM_FORMNAME | DM_PAPERLENGTH | DM_PAPERWIDTH)
