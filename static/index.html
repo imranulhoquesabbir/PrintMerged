@@ -609,7 +609,6 @@ button,select,input{transition:background-color .15s,border-color .15s,box-shado
             <div class="field"><label for="cw">Width</label><input type="number" id="cw" min="0" step="any"></div>
             <div class="field"><label for="ch">Height</label><input type="number" id="ch" min="0" step="any"></div>
           </div>
-          <p class="mut">e-STUDIO2523AD: width 5.83-11.69 inch (148-297 mm), height 8.27-16.54 inch (210-420 mm)</p>
           <div class="cbtns">
             <button type="button" class="p" onclick="customSave()">Save size</button>
             <button type="button" class="x" onclick="customSave(true)">Delete selected</button>
@@ -1248,7 +1247,7 @@ async function customSave(del){
   await loadCaps();
   if(!del){
     $('#paper').value=name;$('#paper').dispatchEvent(new Event('change'));pvRefresh();
-    toast(w<148||w>297||h<210||h>420?'Saved. Note: outside 148-297 x 210-420 mm, the e-STUDIO2523AD may not feed it':'Saved: '+name);
+    toast('Saved: '+name);
   }
 }
 
