@@ -22,7 +22,7 @@ GONE = {}   # file id -> set of page numbers removed with the red cross (shared 
 JOBS = {}
 updatemgr.HOOKS["busy"] = lambda: any(j.get("state") == "run" for j in list(JOBS.values()))
 updatemgr.HOOKS["files"] = lambda: len(FILES)
-LOCK = threading.Lock()    # fitz is not thread safe
+LOCK = threading.RLock()   # fitz is not thread safe
 SLOCK = threading.Lock()   # file list changes
 REV = {"n": 0}
 NOTICE = {"t": ""}
@@ -1604,7 +1604,7 @@ def want_hq():
     return request.args.get("hq") == "1"
 
 
-def nup_vector(page, ox, oy, group, AW, AH, sc, nargs, grid, lay, src):
+def nup_vector(page, ox, oy, group, AW, AH, sc, nargs, grid, lay, src, text_only=False):
     """Same layout as nup_sheet(), but untouched PDF pages stay real PDF content.
     AW x AH = printable area in raster pixels (for the pages that must be pictures), sc = pixels per mm."""
     MM = vector.MM
@@ -1614,7 +1614,8 @@ def nup_vector(page, ox, oy, group, AW, AH, sc, nargs, grid, lay, src):
     cw, ch = (W - gap * (cols - 1)) / cols, (H - gap * (rows - 1)) / rows
     k = min(1.0, math.sqrt((cw * ch) / (W * H)))
     for i, e in enumerate(group[:cols * rows]):
-        f, p, vk = e[0], e[1], e[2]
+        f, p = e[0], e[1]
+        vk = e[2] if len(e) > 2 else None
         nn = e[3] if len(e) > 3 else None
         lk = vk or f"{f['id']}:{p}"
         moved = bool(vk) or lk in lay
@@ -1633,6 +1634,8 @@ def nup_vector(page, ox, oy, group, AW, AH, sc, nargs, grid, lay, src):
         num = numspec(na, f["id"], p)
         if num:
             num = {**num, "size": num["size"] * k, "margin": num["margin"] * k}
+        if text_only and (moved or f["kind"] != "pdf"):
+            continue
         if not moved and f["kind"] == "pdf":
             with LOCK:
                 one = src.page(f["path"], p)
@@ -1891,6 +1894,68 @@ def preview():
         d.line((x2, y, x2, min(y + 6, y2)), fill=blue, width=2)
     d.rectangle((0, 0, W - 1, H - 1), outline=(120, 124, 132), width=2)
     return send_img(img, want_hq())
+
+
+class LiveSrc:
+    """Source pages for the preview's text layer (uses the open-document cache, call with LOCK held)."""
+    def page(self, path, idx):
+        one = fitz.open()
+        with pdf_doc(path) as d:
+            one.insert_pdf(d, from_page=idx, to_page=idx)
+        if one[0].rotation:
+            one[0].remove_rotation()
+        return one
+
+
+@app.get("/api/textlayer")
+def textlayer():
+    """Where every line of text is on the preview sheet, so it can be selected and copied.
+    Each line: [text, left, top, length, thickness, angle], as fractions of the paper (length and thickness of its width)."""
+    f, p = get_page()
+    if not f:
+        return "", 404
+    a = get_area(request.args)
+    MM = vector.MM
+    mode = request.args.get("scale", "fit")
+    if mode not in SCALES:
+        mode = "fit"
+    nup = get_nup(request.args.get("nup"))
+    group = parse_group(request.args.get("pg")) if nup > 1 else []
+    W, H, ox, oy = a["pw"] * MM, a["ph"] * MM, a["ox"] * MM, a["oy"] * MM
+    aw, ah = a["aw"] * MM, a["ah"] * MM
+    src = LiveSrc()
+    if group:
+        first = parse_group(request.args.get("g0")) or group
+        lay = LAYS.get(request.args.get("ly") or "") or {}
+        grid = nup_grid(nup, a["aw"], a["ah"], nup_cell_asp(first[0], lay, a["aw"], a["ah"]))
+        with LOCK:
+            out = fitz.open()
+            page = out.new_page(width=aw, height=ah)
+        sc = 4.0   # only used for sizes here, no pictures are made
+        nup_vector(page, 0, 0, group, int(a["aw"] * sc), int(a["ah"] * sc), sc, request.args, grid, lay, src, True)
+    elif f["kind"] != "pdf":
+        return jsonify(lines=[])
+    num = None if group else numspec(request.args, f["id"], p)
+    lines = []
+    with LOCK:
+        if not group:
+            out = vector.area_page(src.page(f["path"], p), aw, ah, mode, get_pct(request.args.get("pct")),
+                                   get_turn(request.args.get("turn")), True, should_turn)
+            if num:
+                vector.stamp(out[0], num)
+        sheet_rect = fitz.Rect(0, 0, aw, ah)
+        for block in out[0].get_text("dict", clip=sheet_rect)["blocks"]:
+            for ln in block.get("lines", []):
+                text = "".join(sp["text"] for sp in ln["spans"])
+                x0, y0, x1, y1 = ln["bbox"]
+                if not text.strip() or not sheet_rect.intersects(fitz.Rect(ln["bbox"])):
+                    continue
+                dx, dy = ln["dir"]
+                length, thick = (x1 - x0, y1 - y0) if abs(dx) >= abs(dy) else (y1 - y0, x1 - x0)
+                cx, cy = ox + (x0 + x1) / 2, oy + (y0 + y1) / 2
+                lines.append([text, (cx - length / 2) / W, (cy - thick / 2) / H, length / W, thick / W,
+                              round(math.degrees(math.atan2(dy, dx)), 2)])
+    return jsonify(lines=lines)
 
 
 @app.get("/api/printers")
