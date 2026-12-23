@@ -4,6 +4,7 @@ from flask import Flask, request, jsonify, send_file, session
 import fitz
 from PIL import Image, ImageOps, ImageDraw, ImageFont, ImageGrab
 import printing
+import vector
 import updatemgr
 
 
@@ -1603,6 +1604,57 @@ def want_hq():
     return request.args.get("hq") == "1"
 
 
+def nup_vector(page, ox, oy, group, AW, AH, sc, nargs, grid, lay, src):
+    """Same layout as nup_sheet(), but untouched PDF pages stay real PDF content.
+    AW x AH = printable area in raster pixels (for the pages that must be pictures), sc = pixels per mm."""
+    MM = vector.MM
+    W, H = AW / sc * MM, AH / sc * MM
+    cols, rows = grid
+    gap = NUP_GAP * MM
+    cw, ch = (W - gap * (cols - 1)) / cols, (H - gap * (rows - 1)) / rows
+    k = min(1.0, math.sqrt((cw * ch) / (W * H)))
+    for i, e in enumerate(group[:cols * rows]):
+        f, p, vk = e[0], e[1], e[2]
+        nn = e[3] if len(e) > 3 else None
+        lk = vk or f"{f['id']}:{p}"
+        moved = bool(vk) or lk in lay
+        r, c = divmod(i, cols)
+        asp = (W / H) if moved else nup_asp(f, p)
+        _, turn = _nup_fit(cw, ch, asp)
+        tw, th = (ch, cw) if turn else (cw, ch)
+        h = min(tw / asp, th)
+        w = h * asp
+        bw, bh = (h, w) if turn else (w, h)          # size on the paper
+        x = ox + c * (cw + gap) + (cw - bw) / 2
+        y = oy + r * (ch + gap) + (ch - bh) / 2
+        na = {key: nargs[key] for key in nargs.keys()}
+        if nn:
+            na["nn"] = nn
+        num = numspec(na, f["id"], p)
+        if num:
+            num = {**num, "size": num["size"] * k, "margin": num["margin"] * k}
+        if not moved and f["kind"] == "pdf":
+            with LOCK:
+                one = src.page(f["path"], p)
+                tile = vector.area_page(one, w, h, "fit", 100.0, None, False, should_turn)
+                if num:
+                    vector.stamp(tile[0], num)
+        else:
+            pxw, pxh = max(1, round(w / MM * sc)), max(1, round(h / MM * sc))
+            if moved:
+                img = compose_items(AW, AH, False, sc, clean_items(lay.get(lk, []), (f, p))).resize((pxw, pxh), Image.LANCZOS)
+                if num:
+                    stamp(img, num, sc)
+            else:
+                img = sheet(f, p, pxw, pxh, False, "fit", sc, 100.0, num, rotate=False)
+            data = encode_save_page(img)
+            with LOCK:
+                tile = fitz.open()
+                tile.new_page(width=w, height=h).insert_image(fitz.Rect(0, 0, w, h), stream=data)
+        with LOCK:
+            vector.put(page, fitz.Rect(x, y, x + bw, y + bh), tile, 270 if turn else 0)
+
+
 def send_img(img, hq=False):
     """Pictures are cached by the window for a while (the address holds every setting that changes the picture).
     Before: 'no-store' - every time a picture scrolled out of view and back, or the zoom changed, it was drawn
@@ -2217,6 +2269,8 @@ def save_pdf():
     jid = new_job({"state": "run", "done": 0, "total": len(sheets) if sheets else len(pages)})
 
     page_items = job_items(pages, lay)
+    keep = set(d.get("keep") or [])   # pages Transform did not change
+    src = vector.Sources()
 
     def run():
         tmp = None
@@ -2233,6 +2287,28 @@ def save_pdf():
             try:
                 grid = nup_grid(nup, a["aw"], a["ah"], nup_cell_asp(sheets[0][0], lay, a["aw"], a["ah"])) if sheets else None
                 for i in range(len(sheets) if sheets else len(pages)):
+                    if sheets and color:
+                        with LOCK:
+                            page = doc.new_page(width=pt_w, height=pt_h)
+                        nup_vector(page, a["ox"] * vector.MM, a["oy"] * vector.MM, sheets[i], AW, AH, sc,
+                                   nargs, grid, lay, src)
+                        JOBS[jid].update(done=i + 1)
+                        continue
+                    if not sheets and color:
+                        f, p, vk = pages[i]
+                        if f["kind"] == "pdf" and not vk and (page_items(i) is None or f'{f["id"]}:{p}' in keep):
+                            num = numspec({**nargs, "nn": i + 1} if lay else nargs, f["id"], p)
+                            with LOCK:
+                                page = doc.new_page(width=pt_w, height=pt_h)
+                                aw, ah = a["aw"] * vector.MM, a["ah"] * vector.MM
+                                one = src.page(f["path"], p)
+                                tile = vector.area_page(one, aw, ah, mode, pct, turn, True, should_turn)
+                                if num:
+                                    vector.stamp(tile[0], num)
+                                x, y = a["ox"] * vector.MM, a["oy"] * vector.MM
+                                vector.put(page, fitz.Rect(x, y, x + aw, y + ah), tile)
+                            JOBS[jid].update(done=i + 1)
+                            continue
                     if sheets:
                         pg = nup_sheet(sheets[i], AW, AH, not color, sc, nargs, grid, lay)
                     else:
@@ -2254,6 +2330,7 @@ def save_pdf():
             finally:
                 with LOCK:
                     doc.close()
+                    src.close()
             os.replace(tmp, path)
             tmp = None
             job_end(jid, state="done", path=path)
