@@ -55,6 +55,8 @@ jobs:
           --hidden-import pythoncom
           --hidden-import buildinfo
           --collect-all webview
+          --collect-all pypdfium2
+          --collect-all pypdfium2_raw
           --collect-all pythonnet
           --collect-all clr_loader
           app.py
