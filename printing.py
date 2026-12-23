@@ -1,4 +1,7 @@
 import base64, json, os
+import ctypes, threading
+import pypdfium2 as pdfium
+import pypdfium2_raw as pdfium_raw
 import win32print, win32ui, win32gui, win32con, win32api
 from PIL import ImageWin, Image
 
@@ -13,6 +16,25 @@ DM_OUT_BUFFER, DM_IN_PROMPT, DM_IN_BUFFER = 2, 4, 8
 IDOK = 1
 
 # the user's own named paper sizes
+PDF_LOCK = threading.Lock()   # PDFium is not thread safe
+
+
+def pdf_to_dc(data, hdc, W, H, gray):
+    """Send a one-page PDF straight to the printer (Windows GDI), without making it a picture first."""
+    flags = 0x01 | 0x800 | (0x08 if gray else 0)   # annotations | printing | grayscale
+    with PDF_LOCK:
+        render = ctypes.CDLL(os.path.join(os.path.dirname(pdfium_raw.__file__), "pdfium.dll")).FPDF_RenderPage
+        render.argtypes = [ctypes.c_void_p, ctypes.c_void_p] + [ctypes.c_int] * 6
+        render.restype = None
+        doc = pdfium.PdfDocument(data)
+        try:
+            page = doc[0]
+            render(hdc, ctypes.cast(page.raw, ctypes.c_void_p), 0, 0, W, H, 0, flags)
+            page.close()
+        finally:
+            doc.close()
+
+
 CUSTOM_FILE = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "PCPrint", "custom_sizes.json")
 
 
@@ -344,7 +366,10 @@ def print_job(name, paper, color, duplex, orient, copies, n, provider, progress,
             else:
                 img = provider(i, rw, rh, not color)
             hdc.StartPage()
-            ImageWin.Dib(img).draw(hdc.GetHandleOutput(), (0, 0, W, H))
+            if isinstance(img, bytes):   # a PDF page: stays sharp at the printer's own resolution
+                pdf_to_dc(img, hdc.GetHandleOutput(), W, H, not color)
+            else:
+                ImageWin.Dib(img).draw(hdc.GetHandleOutput(), (0, 0, W, H))
             hdc.EndPage()
             progress(j + 1, len(seq))
         hdc.EndDoc()

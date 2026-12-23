@@ -1,6 +1,7 @@
 flask==3.1.3
 pillow==12.3.0
 pymupdf==1.24.14
+pypdfium2==4.30.0
 qrcode
 pywin32
 pywebview

@@ -2086,6 +2086,29 @@ def do_print():
     nargs = job_numargs(d)
 
     page_items = job_items(pages, lay)
+    keep = set(d.get("keep") or [])   # pages Transform did not change
+    src = vector.Sources()
+
+    def vector_page(i, W, H, sc, grid):
+        """Sheet i as a one-page PDF (size = printable area), or None when it has to be a picture."""
+        aw, ah = W / sc * vector.MM, H / sc * vector.MM
+        if sheets:
+            with LOCK:
+                out = fitz.open()
+                page = out.new_page(width=aw, height=ah)
+            nup_vector(page, 0, 0, sheets[i], W, H, sc, nargs, grid, lay, src)
+        else:
+            f, p, vk = pages[i]
+            if f["kind"] != "pdf" or vk or not (page_items(i) is None or f'{f["id"]}:{p}' in keep):
+                return None
+            num = numspec({**nargs, "nn": i + 1} if lay else nargs, f["id"], p)
+            with LOCK:
+                one = src.page(f["path"], p)
+                out = vector.area_page(one, aw, ah, mode, pct, turn, True, should_turn)
+                if num:
+                    vector.stamp(out[0], num)
+        with LOCK:
+            return out.tobytes(garbage=3, deflate=True)
 
     def run():
         try:
@@ -2095,11 +2118,16 @@ def do_print():
             area_mm = area["aw"]
             if sheets:
                 grid = nup_grid(nup, area["aw"], area["ah"], nup_cell_asp(sheets[0][0], lay, area["aw"], area["ah"]))
-                provider = lambda i, W, H, m: nup_sheet(sheets[i], W, H, m, W / area_mm, nargs, grid, lay)
+                picture = lambda i, W, H, m: nup_sheet(sheets[i], W, H, m, W / area_mm, nargs, grid, lay)
             else:
-                provider = lambda i, W, H, m: sheet(pages[i][0], pages[i][1], W, H, m, mode, W / area_mm, pct,
-                                                    numspec({**nargs, "nn": i + 1} if lay else nargs, pages[i][0]["id"], pages[i][1]),
-                                                    items=page_items(i), turn=turn)
+                grid = None
+                picture = lambda i, W, H, m: sheet(pages[i][0], pages[i][1], W, H, m, mode, W / area_mm, pct,
+                                                   numspec({**nargs, "nn": i + 1} if lay else nargs, pages[i][0]["id"], pages[i][1]),
+                                                   items=page_items(i), turn=turn)
+
+            def provider(i, W, H, m):
+                return vector_page(i, W, H, W / area_mm, grid) or picture(i, W, H, m)
+
             printing.print_job(
                 d["printer"], d.get("paper"), color, d.get("duplex", "off"), orient, pcopies,
                 len(sheets) if sheets else len(pages), provider,
@@ -2108,6 +2136,9 @@ def do_print():
             job_end(jid, state="done")
         except Exception as e:
             job_end(jid, state="error", error=str(e))
+        finally:
+            with LOCK:
+                src.close()
 
     threading.Thread(target=run, daemon=True).start()
     return jsonify(id=jid)
