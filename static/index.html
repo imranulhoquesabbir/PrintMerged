@@ -44,12 +44,6 @@ body.s1 .s2only,body.s2 .s1only{display:none!important}
 .zg{display:flex;gap:4px;align-items:center}
 .zg #rz{min-width:56px}
 /* display quality switch: Sharp = original quality on screen, Fast = light picture for speed (screen only) */
-#bhq{display:inline-flex;align-items:center;gap:6px;padding:5px 12px;border-radius:999px;font-weight:600;white-space:nowrap;border:1px solid transparent;transition:background .2s,box-shadow .2s,transform .09s,color .2s}
-#bhq .dot{width:8px;height:8px;border-radius:50%;background:currentColor;box-shadow:0 0 0 3px color-mix(in srgb,currentColor 25%,transparent)}
-#bhq.on{color:#fff;background:linear-gradient(135deg,#2563eb,#7c3aed 55%,#db2777);box-shadow:0 2px 10px rgba(124,58,237,.35)}
-#bhq.on:hover:not(:disabled){filter:brightness(1.1);border-color:transparent}
-#bhq.off{color:#b45309;background:linear-gradient(135deg,#fef3c7,#fde68a);border-color:#f59e0b}
-@media(prefers-color-scheme:dark){#bhq.off{color:#fcd34d;background:linear-gradient(135deg,#3a2a08,#4a3508);border-color:#b45309}}
 .dd{position:relative}
 .pop{position:absolute;top:calc(100% + 8px);left:0;width:min(340px,calc(100vw - 20px));max-height:calc(100vh - 70px);overflow:auto;z-index:20;box-shadow:0 8px 30px rgba(0,0,0,.35);margin:0}
 .pop p{margin:4px 0}
@@ -116,6 +110,10 @@ body.rszing{cursor:col-resize;user-select:none;-webkit-user-select:none}
 .pvrow{display:flex;gap:10px;justify-content:center;margin:0 auto 8px;width:max-content;min-width:100%}
 .pvsheet{flex:0 0 auto;text-align:center}
 .pvsheet img{width:100%;display:block;border-radius:3px;box-shadow:0 2px 14px rgba(0,0,0,.4);background:#fff;min-height:120px}
+.pvpaper{position:relative;container-type:inline-size}
+.pvtext{position:absolute;inset:0;overflow:hidden;line-height:1;text-align:left}
+.pvtext div{position:absolute;transform-origin:0 0;white-space:pre;width:max-content;color:transparent;cursor:text;user-select:text;-webkit-user-select:text;font-family:'Times New Roman',serif}
+.pvtext div::selection{background:rgba(37,99,235,.35);color:transparent}
 .pvsheet small{display:block;margin-top:2px;font-size:11.5px}
 .pill{position:absolute;top:12px;left:50%;transform:translateX(-50%);z-index:5;background:#111;color:#fff;padding:9px 18px;border-radius:22px;font-weight:600;box-shadow:0 4px 16px rgba(0,0,0,.4);cursor:pointer;max-width:90%}
 .pill.ok{background:#15803d}.pill.err{background:#b91c1c}
@@ -433,7 +431,7 @@ button,select,input{transition:background-color .15s,border-color .15s,box-shado
     <button id="zin" class="s" title="Zoom in (Ctrl + wheel)" aria-label="Zoom in"><svg class="ic i-plus" aria-hidden="true"><use href="#i-plus"/></svg></button>
     <button id="rfit" class="tb" title="Fit one whole page on the screen"><svg class="ic i-fit" aria-hidden="true"><use href="#i-fit"/></svg><span class="lbl">Fit page</span></button>
   </span>
-  <button id="bhq" class="on" title="Display quality (screen only). Sharp = shows your picture / PDF in full original quality. Fast = lighter picture, quicker to open and scroll. Print, Save PDF and your original files are never changed by this switch."><span class="dot"></span><span id="hqt">Sharp</span></button>
+
   <button id="btf" class="tb s2only" title="Free layout: move, resize, rotate and copy pictures anywhere on the sheet"><svg class="ic i-move" aria-hidden="true"><use href="#i-move"/></svg><span class="lbl">Transform</span></button>
 
   <span class="grow"></span>
@@ -820,14 +818,8 @@ function numQS(){
 /* zoom: step 1 = page width, step 2 = preview sheet size */
 let RZ=1,rzT=null,rzQ=1,PZ=1,PW=720,pzT=null;
 const baseW=()=>Math.min(900,($('#pages').clientWidth||800)-24);
-let HQ=true;   // display only: true = sharp (original quality) pictures on screen, false = fast light pictures
+const HQ=true;   // screen pictures are always full quality
 const qFor=z=>{const need=baseW()*z*(window.devicePixelRatio||1)/800;return need<=1?1:need<=1.5?1.5:need<=2?2:need<=3||!HQ?3:need<=4?4:5};
-function hqUI(){const b=$('#bhq');b.className=HQ?'on':'off';$('#hqt').textContent=HQ?'Sharp':'Fast';b.setAttribute('aria-pressed',HQ?'true':'false')}
-function hqSet(v,save){
-  HQ=!!v;hqUI();
-  if(save)api('/api/settings',{method:'POST',headers:JH,body:JSON.stringify({hq:HQ})});
-  reloadViews();if(STEP===2)pvRender();
-}
 function zoomLabel(){$('#rz').textContent=Math.round((STEP===1?RZ:PZ)*100)+'%'}
 function viewSrc(f,p){return `/api/view?f=${f}&p=${p}&q=${rzQ}${numQS()}&hq=${HQ?1:0}&v=${REV}`}
 function reloadViews(){rzQ=qFor(RZ);document.querySelectorAll('#pages img').forEach(im=>{im.src=viewSrc(im.dataset.f,im.dataset.p)})}
@@ -852,7 +844,6 @@ function setPZ(z){
 }
 const zoomBy=f=>STEP===1?setRZ(RZ*f):setPZ(PZ*f);
 const zoomReset=()=>STEP===1?setRZ(1):setPZ(1);
-$('#bhq').onclick=()=>hqSet(!HQ,true);
 $('#zin').onclick=()=>zoomBy(1.15);$('#zout').onclick=()=>zoomBy(1/1.15);$('#rz').onclick=zoomReset;
 $('#rfit').onclick=()=>{
   if(STEP===2)return setPZ(1);
@@ -1045,9 +1036,8 @@ async function loadSettings(){
     const j=await (await api('/api/settings')).json();
     if(j.num)Object.assign(NUM,j.num);
     if(j.prn)PRN=j.prn;
-    if(j.hq!==undefined)HQ=!!j.hq;
   }catch{}
-  hqUI();
+  
   fillNum();
 }
 function fillNum(){
@@ -1407,7 +1397,7 @@ function pvRender(){
     list.slice(i,i+step).forEach((p,k)=>{
       const im=pvImg(`/api/preview?f=${p.f}&p=${p.p}&${q}`);
       const cap=step===2?(k===0?'Front':'Back')+` · page ${i+k+1} of ${n}`:`Page ${i+1} of ${n}`;
-      const sh=el('div',{className:'pvsheet'},im,el('small',{className:'mut',textContent:cap}));
+      const sh=el('div',{className:'pvsheet'},pvPaper(im,`/api/textlayer?f=${p.f}&p=${p.p}&${q}`),el('small',{className:'mut',textContent:cap}));
       sh.style.width=w;row.append(sh);
     });
     stage.append(row);
@@ -1429,6 +1419,28 @@ function pvImg(url){
   im.dataset.t=url.replace(/([?&])pw=\d+/,'$1pw={PW}');   // address with a hole for the picture width
   im.src=url.replace('{PW}',PW)+'&pv='+PVV+'&v='+REV;   // REV: a removed page changes the numbers of the others
   return im;
+}
+/* selectable text on top of the preview picture, like a PDF in the browser (loaded when the sheet comes near) */
+const PVTX=new IntersectionObserver(es=>es.forEach(async e=>{
+  if(!e.isIntersecting)return;
+  const box=e.target;PVTX.unobserve(box);
+  let j;try{j=await (await api(box.dataset.u)).json()}catch{return}
+  if(!box.isConnected||!j.lines)return;
+  const layer=el('div',{className:'pvtext'}),made=[];
+  for(const [text,x,y,len,th,deg] of j.lines){
+    const d=el('div',{textContent:text});
+    d.style.cssText=`left:${x*100}%;top:${y*100}%;font-size:${th*100}cqw`;
+    layer.append(d,el('br'));made.push([d,len,deg]);
+  }
+  box.append(layer);
+  const W=box.clientWidth;
+  const k=made.map(([d,len])=>d.offsetWidth?len*W/d.offsetWidth:1);   // measure all first, then change
+  made.forEach(([d,,deg],i)=>d.style.transform=`translate(${k[i]*50}%,50%) rotate(${deg}deg) scaleX(${k[i]}) translate(-50%,-50%)`);
+}),{rootMargin:'300px'});
+function pvPaper(im,url){
+  const box=el('div',{className:'pvpaper'},im);
+  box.dataset.u=url+'&v='+REV;PVTX.observe(box);
+  return box;
 }
 function pvKeep(top){if(top)requestAnimationFrame(()=>{$('#pvstage').scrollTop=top})}
 function pvUpgrade(need){   // sharper pictures for the sheets that are already on screen; false = nothing to upgrade in place
@@ -1497,7 +1509,7 @@ async function pvRenderN(list){
       const cn=g.length/list.length,what=plan.packed?`${cn} cop${cn>1?'ies':'y'} on this sheet`
                             :`page${b>a?'s '+a+'–'+b:' '+a}`;
       const cap=(step===2?(k===0?'Front':'Back')+' · ':'')+`Sheet ${S.idx}${S.same>1?'–'+(S.idx+S.same-1):''} of ${plan.total} · ${what}`+(S.same>1?` · all ${S.same} sheets look the same`:'');
-      const sh=el('div',{className:'pvsheet'},im,el('small',{className:'mut',textContent:cap}));
+      const sh=el('div',{className:'pvsheet'},pvPaper(im,`/api/textlayer?f=${g[0].f}&p=${g[0].p}&${q}&pg=${S.sig}`),el('small',{className:'mut',textContent:cap}));
       sh.style.width=w;row.append(sh);
     });
     stage.append(row);
