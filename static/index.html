@@ -1552,6 +1552,7 @@ function buildJob(s){
       lay[kk(p)]=L.items.map(i=>({cx:i.cx,cy:i.cy,w:i.w,h:i.h,rot:i.rot,f:i.f,p:i.p,crop:i.crop||null}));
     }
     body.layout=lay;
+    body.keep=sh.filter(p=>!p.extra&&!LAY[kk(p)].touched).map(kk);
   }
   return body;
 }
