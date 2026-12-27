@@ -295,13 +295,15 @@ function openPrint(title,pages){
 function buildGrid(){
   if(!CUR)return;
   const g=$('#pgrid'),y=window.scrollY;g.innerHTML='';
+  let serial=0;
   CUR.pages.forEach(p=>{
+    const nq=!NUM.only?numQS():p.on!==false?numQS()+'&nn='+(++serial):'';
     const cb=el('input',{type:'checkbox',checked:p.on!==false});
     const x=el('button',{className:'x ibtn',title:'Remove this page',ariaLabel:'Remove this page'},ic('x'));
     const lb=el('label',{className:'pg'+(cb.checked?'':' off')},
       el('div',{className:'ph'},cb,el('span',{className:'lb',textContent:p.label}),x),
-      el('img',{loading:'lazy',alt:'',src:`/api/view?f=${p.f}&p=${p.p}&q=1${numQS()}&v=${REV}`}));
-    cb.onchange=()=>{p.on=cb.checked;lb.classList.toggle('off',!cb.checked)};
+      el('img',{loading:'lazy',alt:'',src:`/api/view?f=${p.f}&p=${p.p}&q=1${nq}&v=${REV}`}));
+    cb.onchange=()=>{p.on=cb.checked;lb.classList.toggle('off',!cb.checked);if(NUM.only)buildGrid()};
     x.onclick=async e=>{
       e.preventDefault();e.stopPropagation();
       CUR.pages=CUR.pages.filter(q=>q!==p);
@@ -446,7 +448,7 @@ async function pvShow(){
   items.forEach((p,k)=>{
     const im=el('img',{alt:''});
     im.onload=im.onerror=()=>{if(--left===0)pvInfo(q)};
-    im.src=`/api/preview?f=${p.f}&p=${p.p}&${q}`;
+    im.src=`/api/preview?f=${p.f}&p=${p.p}&${q}`+(NUM.only?`&nn=${PV.i+k+1}`:'');
     const cap=PV.step===2?(k===0?'Front':'Back')+` · page ${PV.i+k+1}`:`Page ${PV.i+1} of ${n}`;
     stage.append(el('div',{className:'pvsheet'},im,el('small',{className:'mut',textContent:cap})));
   });

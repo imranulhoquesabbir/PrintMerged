@@ -373,6 +373,8 @@ button,select,input{transition:background-color .15s,border-color .15s,box-shado
     <div id="numpanel" class="card pop" hidden>
       <label class="row"><input type="checkbox" id="numon"> <span class="name">Add page numbers to all pages</span></label>
       <p class="mut">Printed directly on the page in Times New Roman. All files count as one document (1, 2, 3…).</p>
+      <div class="field"><label>Number which pages</label>
+        <select id="numonly"><option value="all">All pages (unticked pages keep their number)</option><option value="sel">Only selected pages (1, 2, 3…)</option></select></div>
       <div class="two">
         <div class="field"><label>Position</label>
           <select id="numpos"><option value="bottom">Bottom</option><option value="top">Top</option></select></div>
@@ -693,7 +695,7 @@ function turnUI(){
 let FILES=[],REV=-1,CAPS=null,STEP=1,SREV=-1,PRN={},prT=null;
 const DESEL=new Set();               // pages the user unticked: "fileId:pageIndex"
 const GONE=new Set();                // pages removed with the red cross (kept on the server so the phone follows)
-const NUM={on:false,pos:'bottom',align:'center',size:12,start:1,bold:false,margin:8};
+const NUM={on:false,only:false,pos:'bottom',align:'center',size:12,start:1,bold:false,margin:8};
 const JH={'Content-Type':'application/json'};
 
 /* ---------------- icons (inline SVG sprite) ---------------- */
@@ -723,6 +725,7 @@ function compress(nums){
   return out.join(', ');
 }
 function updateCount(){
+  renumberViews();
   const all=allPages(),sel=all.filter(p=>!DESEL.has(key(p.f,p.p)));
   $('#scount').textContent=`${sel.length} of ${all.length} selected`;
   const r=$('#prange');
@@ -821,7 +824,15 @@ const baseW=()=>Math.min(900,($('#pages').clientWidth||800)-24);
 const HQ=true;   // screen pictures are always full quality
 const qFor=z=>{const need=baseW()*z*(window.devicePixelRatio||1)/800;return need<=1?1:need<=1.5?1.5:need<=2?2:need<=3||!HQ?3:need<=4?4:5};
 function zoomLabel(){$('#rz').textContent=Math.round((STEP===1?RZ:PZ)*100)+'%'}
-function viewSrc(f,p){return `/api/view?f=${f}&p=${p}&q=${rzQ}${numQS()}&hq=${HQ?1:0}&v=${REV}`}
+const serialMap=()=>NUM.on&&NUM.only?tfNums():null;   // "only selected pages": the window counts, not the server
+function viewSrc(f,p,m=serialMap()){
+  const n=m&&m.get(key(f,p)),qs=!m?numQS():n?numQS()+'&nn='+n:'';   // an unticked page shows no number then
+  return `/api/view?f=${f}&p=${p}&q=${rzQ}${qs}&hq=${HQ?1:0}&v=${REV}`;
+}
+function renumberViews(){   // ticks changed: the pictures of step 1 get their new numbers
+  const m=serialMap();if(!m)return;
+  document.querySelectorAll('#pages img').forEach(im=>{const u=viewSrc(im.dataset.f,im.dataset.p,m);if(im.getAttribute('src')!==u)im.src=u});
+}
 function reloadViews(){rzQ=qFor(RZ);document.querySelectorAll('#pages img').forEach(im=>{im.src=viewSrc(im.dataset.f,im.dataset.p)})}
 function setRZ(z){
   z=Math.max(.3,Math.min(3,Math.round(z*100)/100));
@@ -926,7 +937,7 @@ function go(n){
   $('#v1').hidden=n!==1;$('#v2').hidden=n!==2;
   $('#sideB').hidden=n!==2;$('#rszR').hidden=n!==2;
   $('#stepname').textContent=n===1?'Step 1 of 2 · Check pages':'Step 2 of 2 · Preview & print';
-  zoomLabel();if(n===1)markCur();
+  zoomLabel();if(n===1){renumberViews();markCur()}
   if(n===2){msg('');numNote();if(!CAPS||CAPS.error)loadPrinters();else pvRender()}
 }
 $('#bopen').onclick=()=>go(2);
@@ -1043,7 +1054,7 @@ async function loadSettings(){
 function fillNum(){
   $('#numon').checked=NUM.on;$('#numpos').value=NUM.pos;$('#numalign').value=NUM.align;
   $('#numsize').value=NUM.size;$('#numstart').value=NUM.start;
-  $('#nummargin').value=NUM.margin;$('#numbold').checked=NUM.bold;
+  $('#nummargin').value=NUM.margin;$('#numbold').checked=NUM.bold;$('#numonly').value=NUM.only?'sel':'all';
 }
 /* settings changed on the other side (phone) -> follow them here */
 const same=(a,b)=>Object.keys(a).every(k=>a[k]==b[k])&&Object.keys(b).every(k=>a[k]==b[k]);
@@ -1089,12 +1100,12 @@ function numChanged(){
   NUM.size=Math.max(6,Math.min(72,parseFloat($('#numsize').value)||12));
   NUM.start=Math.max(1,parseInt($('#numstart').value)||1);
   NUM.margin=Math.max(2,Math.min(40,parseFloat($('#nummargin').value)||8));
-  NUM.bold=$('#numbold').checked;
+  NUM.bold=$('#numbold').checked;NUM.only=$('#numonly').value==='sel';
   api('/api/settings',{method:'POST',headers:JH,body:JSON.stringify({num:NUM})});
   numNote();
   clearTimeout(numT);numT=setTimeout(()=>{renderPages();if(STEP===2)pvRefresh()},300);
 }
-['#numon','#numpos','#numalign','#numsize','#numstart','#nummargin','#numbold'].forEach(id=>$(id).addEventListener('input',numChanged));
+['#numon','#numpos','#numalign','#numsize','#numstart','#nummargin','#numbold','#numonly'].forEach(id=>$(id).addEventListener('input',numChanged));
 $('#bnum').onclick=e=>{e.stopPropagation();$('#svpanel').hidden=true;$('#phpanel').hidden=true;$('#updpanel').hidden=true;$('#numpanel').hidden=!$('#numpanel').hidden};
 document.addEventListener('click',e=>{if(!e.target.closest('.dd')){$('#numpanel').hidden=true;$('#phpanel').hidden=true;$('#updpanel').hidden=true;$('#svpanel').hidden=true}});
 /* ---------------- phone connection ---------------- */
@@ -1166,7 +1177,7 @@ $('#phsave').onclick=async()=>{
 function numNote(){
   $('#pnumon').checked=NUM.on;
   $('#numnote').textContent=NUM.on
-    ?`${NUM.pos==='top'?'Top':'Bottom'}, ${NUM.align}, ${NUM.size} pt${NUM.bold?', bold':''}, ${NUM.margin} mm from the edge, starting at ${NUM.start}. Change with the Page numbers button.`
+    ?`${NUM.pos==='top'?'Top':'Bottom'}, ${NUM.align}, ${NUM.size} pt${NUM.bold?', bold':''}, ${NUM.margin} mm from the edge, starting at ${NUM.start}, ${NUM.only?'only selected pages numbered 1, 2, 3…':'all pages counted'}. Change with the Page numbers button.`
     :'No page numbers will be printed.';
 }
 $('#pnumon').onchange=()=>{$('#numon').checked=$('#pnumon').checked;numChanged()};
@@ -1395,9 +1406,10 @@ function pvRender(){
   for(let i=0;i<n;i+=step){
     const row=el('div',{className:'pvrow'});
     list.slice(i,i+step).forEach((p,k)=>{
-      const im=pvImg(`/api/preview?f=${p.f}&p=${p.p}&${q}`);
+      const nq=NUM.only?`&nn=${i+k+1}`:'';
+      const im=pvImg(`/api/preview?f=${p.f}&p=${p.p}&${q}${nq}`);
       const cap=step===2?(k===0?'Front':'Back')+` · page ${i+k+1} of ${n}`:`Page ${i+1} of ${n}`;
-      const sh=el('div',{className:'pvsheet'},pvPaper(im,`/api/textlayer?f=${p.f}&p=${p.p}&${q}`),el('small',{className:'mut',textContent:cap}));
+      const sh=el('div',{className:'pvsheet'},pvPaper(im,`/api/textlayer?f=${p.f}&p=${p.p}&${q}${nq}`),el('small',{className:'mut',textContent:cap}));
       sh.style.width=w;row.append(sh);
     });
     stage.append(row);
@@ -1498,6 +1510,7 @@ async function pvRenderN(list){
     if(gen!==nGen||STEP!==2)return;
     stage.innerHTML='';
   }
+  else if(NUM.only){list=list.map((p,i)=>({...p,nn:i+1}));tok=p=>`${p.f}:${p.p}~~${p.nn}`}
   const plan=pvPlan(list,NU,copies,tok),sheets=plan.out;
   const q=params()+'&pw='+PW+'&nup='+NU+`&g0=${tok?tok(list[0]):list[0].f+':'+list[0].p}`+(ly?'&ly='+ly:'');
   const step=dupOn()?2:1,w=pvSheetW()+'px',n=sheets.length;
@@ -1656,6 +1669,7 @@ function tfSheets(list){   // the pages that print; a blank page keeps its place
 }
 /* page number of every sheet: unticked pages still count (only printing skips them), removed / deleted pages do not */
 function tfNums(){
+  if(NUM.only)return new Map(tfSheets(selPages()).map((p,i)=>[kk(p),i+1]));
   const kept=allPages().filter(p=>{const k=key(p.f,p.p);return !(TFDEL.has(k)&&DESEL.has(k))});
   return new Map(tfOrder(kept).map((p,i)=>[kk(p),i+1]));
 }
