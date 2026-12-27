@@ -1492,7 +1492,7 @@ async function pvRenderN(list){
   const gen=++nGen,stage=$('#pvstage'),NU=nupN(),copies=pvCopies();
   let tok=null,ly='';
   if(tfActive()){
-    list=tfSheets(list).map((p,i)=>({...p,nn:i+1}));
+    const nums=tfNums();list=tfSheets(list).map(p=>({...p,nn:nums.get(kk(p))}));
     tok=p=>`${p.f}:${p.p}~${p.extra?p.k:''}~${p.nn}`;
     try{ly=(await (await api('/api/laytoken',{method:'POST',headers:JH,body:JSON.stringify({layout:nupLay(list)})})).json()).token||''}catch{}
     if(gen!==nGen||STEP!==2)return;
@@ -1554,6 +1554,7 @@ function buildJob(s){
     const sh=tfSheets(s);
     body.pages=sh.map(p=>p.extra?[p.f,p.p,p.k]:[p.f,p.p]);
     body.layout=nupLay(sh);
+    const nums=tfNums();body.nums=sh.map(p=>nums.get(kk(p)));
   }
   if(nupN()===1&&tfActive()){   // free layout from the Transform tool (kept even when the Transform button is switched off)
     const lay={},sh=tfSheets(s);
@@ -1564,6 +1565,7 @@ function buildJob(s){
       lay[kk(p)]=L.items.map(i=>({cx:i.cx,cy:i.cy,w:i.w,h:i.h,rot:i.rot,f:i.f,p:i.p,crop:i.crop||null}));
     }
     body.layout=lay;
+    const nums=tfNums();body.nums=sh.map(p=>nums.get(kk(p)));
     body.keep=sh.filter(p=>!p.extra&&!LAY[kk(p)].touched).map(kk);
   }
   return body;
@@ -1642,11 +1644,20 @@ let TFA=null,tfGen=0;
 let TFX=[],tfXn=0,TFCLIP=null;const TFDEL=new Set();   // TFX = extra blank pages, TFCLIP = copied pictures, TFDEL = pages removed here
 const kk=p=>p.k||key(p.f,p.p);
 const tfActive=()=>TF.on||TFX.length>0||TFDEL.size>0||Object.values(LAY).some(l=>l&&l.touched);   // changes made in Transform stay in use after it is switched off
-function tfSheets(list){   // the pages in order, with the added blank pages in their places
+function tfOrder(pages){   // the pages in order, with the added blank pages in their places
   const out=[],add=after=>TFX.filter(x=>x.after===after).forEach(x=>{out.push(x);add(x.k)});
-  add(null);list.forEach(p=>{out.push(p);add(key(p.f,p.p))});
+  add(null);pages.forEach(p=>{out.push(p);add(key(p.f,p.p))});
   TFX.forEach(x=>{if(!out.includes(x))out.push(x)});
   return out;
+}
+function tfSheets(list){   // the pages that print; a blank page keeps its place even when the page before it is unticked
+  const on=new Set(list.map(p=>key(p.f,p.p)));
+  return tfOrder(allPages()).filter(p=>p.extra||on.has(key(p.f,p.p)));
+}
+/* page number of every sheet: unticked pages still count (only printing skips them), removed / deleted pages do not */
+function tfNums(){
+  const kept=allPages().filter(p=>{const k=key(p.f,p.p);return !(TFDEL.has(k)&&DESEL.has(k))});
+  return new Map(tfOrder(kept).map((p,i)=>[kk(p),i+1]));
 }
 const UN={in:25.4,cm:10,mm:1};
 const isSel=(k,i)=>!!TF.sel&&TF.sel.k===k&&TF.sel.idx.includes(i);
@@ -1693,7 +1704,7 @@ async function pvRenderT(list,keepTop){
     list.slice(i,i+step).forEach((p,k2)=>{
       const k=kk(p);
       const cap=step===2?(k2===0?'Front':'Back')+` · page ${i+k2+1} of ${n}`:`Page ${i+1} of ${n}`;
-      const body=LAY[k]?tfSheet(p,a,q,i+k2):el('div',{className:'mut',textContent:'Could not read this page'});
+      const body=LAY[k]?tfSheet(p,a,q):el('div',{className:'mut',textContent:'Could not read this page'});
       const xb=el('button',{className:'tbtn tfxp',title:'Delete this whole page with everything on it'},ic('trash'),' Delete page');
       xb.onclick=e=>{e.stopPropagation();tfDeletePage(k)};
       const capEl=el('div',{className:'tfcap'},el('small',{className:'mut',textContent:cap}));if(TF.on)capEl.append(xb);
@@ -1720,10 +1731,10 @@ function plusBtn(after){
   b.onclick=e=>{e.stopPropagation();tfInsertPage(after)};
   return el('div',{className:'tfplus'},b);
 }
-function tfSheet(p,a,q,pos){
+function tfSheet(p,a,q){
   const k=kk(p),box=el('div',{className:'tfbox'});
   box._k=k;box.style.aspectRatio=`${a.pw} / ${a.ph}`;
-  const bg=el('img',{className:'tfbg',alt:'',draggable:false,src:`/api/preview?f=${p.f}&p=${p.p}&nn=${pos+1}&${q}&blank=1`});
+  const bg=el('img',{className:'tfbg',alt:'',draggable:false,src:`/api/preview?f=${p.f}&p=${p.p}&nn=${tfNums().get(k)}&${q}&blank=1`});
   const clip=el('div',{className:'tfclip'}),ui=el('div',{className:'tfui'});
   [clip,ui].forEach(d=>Object.assign(d.style,{left:a.ox/a.pw*100+'%',top:a.oy/a.ph*100+'%',width:a.aw/a.pw*100+'%',height:a.ah/a.ph*100+'%'}));
   box._clip=clip;box._ui=ui;box.append(bg,clip,ui);
