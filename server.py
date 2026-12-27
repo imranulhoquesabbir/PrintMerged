@@ -2119,6 +2119,8 @@ def job_nums(d, count, lay):
     nums = d.get("nums")
     if isinstance(nums, list) and len(nums) == count and all(type(n) is int and n > 0 for n in nums):
         return nums
+    if (d.get("num") or {}).get("only"):
+        return list(range(1, count + 1))   # only the printed pages are counted
     return [i + 1 if lay else None for i in range(count)]
 
 
