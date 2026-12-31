@@ -483,6 +483,8 @@ button,select,input{transition:background-color .15s,border-color .15s,box-shado
       </div>
       <p class="mut">Type pages and press Enter, or tick the small pages below. Click a small page to jump to it.</p>
     </div>
+    <button id="bremall" class="x" style="width:100%;margin-bottom:8px" hidden>Remove all files</button>
+    <button id="bthumbs" class="s" style="width:100%;margin-bottom:8px" aria-controls="thumbs" aria-expanded="true">Thumbnails ▾</button>
     <div id="thumbs" class="thg"></div>
     <details class="fdet"><summary id="fsum">Files</summary><div id="flist"></div></details>
   </aside>
@@ -793,6 +795,7 @@ function printOnly(id){
 function renderFiles(){
   const L=$('#flist');L.innerHTML='';
   $('#empty').hidden=FILES.length>0;
+  $('#bremall').hidden=!FILES.length;
   $('#fsum').textContent=`Files (${FILES.length}) · reorder / remove`;
   FILES.forEach((f,i)=>{
     const meta=f.kind==='pdf'?`PDF · ${f.pages} page${f.pages>1?'s':''}`:'Image';
@@ -942,6 +945,18 @@ function go(n){
 }
 $('#bopen').onclick=()=>go(2);
 $('#close').onclick=()=>go(1);
+$('#bremall').onclick=async()=>{if(confirm('Remove all files?')){await api('/api/files',{method:'DELETE'});refresh(true)}};
+function thumbsOpen(on){
+  $('#thumbs').style.display=on?'':'none';
+  $('#bthumbs').textContent=on?'Thumbnails ▾':'Thumbnails ▸';
+  $('#bthumbs').setAttribute('aria-expanded',on);
+}
+$('#bthumbs').onclick=()=>{
+  const on=$('#thumbs').style.display==='none';
+  thumbsOpen(on);
+  try{localStorage.setItem('pcThumbs',on?'1':'0')}catch{}
+};
+try{thumbsOpen(localStorage.getItem('pcThumbs')!=='0')}catch{}
 $('#bside').onclick=()=>{
   $('#main').classList.toggle('collapsed');
   setTimeout(()=>{zoomBy(1)},300);
